@@ -1,4 +1,3 @@
-
 using UnityEngine;
 using System;
 using System.IO;
@@ -14,6 +13,9 @@ public class TelemetryReceiver : MonoBehaviour
     [Header("Satellite Motion")]
     public Transform satellite;
     public float smoothSpeed = 8f;
+
+    // ADDED: Other scripts can read the latest valid Sun direction.
+    public Vector3 SunDirection { get; private set; }
 
     private readonly ConcurrentQueue<string> messages =
         new ConcurrentQueue<string>();
@@ -42,6 +44,11 @@ public class TelemetryReceiver : MonoBehaviour
         public float rotY;
         public float rotZ;
         public float rotW;
+
+        // ADDED: Unity-coordinate components of the Sun direction.
+        public float sunX;
+        public float sunY;
+        public float sunZ;
     }
 
     void Start()
@@ -95,6 +102,18 @@ public class TelemetryReceiver : MonoBehaviour
 
                 if (packet == null)
                     continue;
+
+                // ADDED: Store the latest valid Sun direction.
+                Vector3 incomingSunDirection = new Vector3(
+                    packet.sunX,
+                    packet.sunY,
+                    packet.sunZ
+                );
+
+                if (incomingSunDirection.sqrMagnitude > 0.0001f)
+                {
+                    SunDirection = incomingSunDirection.normalized;
+                }
 
                 // Update the existing telemetry dashboard.
                 if (telemetryDisplay != null)

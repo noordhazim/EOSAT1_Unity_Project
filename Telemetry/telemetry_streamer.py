@@ -49,6 +49,11 @@ def make_packet(frame):
         "altitude": float(frame["orbit_alt_km"]),
         "velocity": math.sqrt(vx * vx + vy * vy + vz * vz),
         "inEclipse": frame["sun_in_eclipse"].strip().lower() in ("1", "true", "yes"),
+
+        # Sun direction converted from ECI (X,Y,Z) to Unity (X,Z,Y).
+        "sunX": float(frame["sun_dir_eci_x"]),
+        "sunY": float(frame["sun_dir_eci_z"]),
+        "sunZ": float(frame["sun_dir_eci_y"]),
     }
 
 

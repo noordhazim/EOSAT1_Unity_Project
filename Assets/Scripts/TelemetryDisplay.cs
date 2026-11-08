@@ -1,4 +1,3 @@
-
 using UnityEngine;
 using TMPro;
 
@@ -29,7 +28,9 @@ public class TelemetryDisplay : MonoBehaviour
     void UpdateDisplay()
     {
         if (satelliteStatusText == null)
+        {
             return;
+        }
 
         string solarStatus = "UNKNOWN";
 
@@ -40,14 +41,19 @@ public class TelemetryDisplay : MonoBehaviour
                 : "STOWED";
         }
 
+        string sunStatus = inEclipse
+            ? "<color=#FFB86B>ECLIPSE</color>"
+            : "<color=#7BE3BD>SUNLIGHT</color>";
+
+        string dataStatus = telemetryConnected
+            ? "CSV REPLAY"
+            : "DEMO VALUES";
+
         satelliteStatusText.text =
-            $"Satellite: EOSAT-1\n" +
-            $"Altitude: {altitude:F1} km\n" +
-            $"Velocity: {velocity:F2} km/s\n" +
-            $"Orbit Status: ACTIVE\n" +
-            $"Solar Panels (Demo): {solarStatus}\n" +
-            $"Sun Exposure: {(inEclipse ? "ECLIPSE" : "SUNLIGHT")}\n\n" +
-            $"Telemetry: {(telemetryConnected ? "SIMULATOR" : "DEMO VALUES")}";
+            $"ALT {altitude:F1} km  |  VEL {velocity:F2} km/s\n" +
+            $"SUN  {sunStatus}\n" +
+            $"PANELS  {solarStatus} <color=#AAB7C4>(DEMO)</color>\n" +
+            $"DATA  {dataStatus}";
     }
 
     public void SetTelemetry(

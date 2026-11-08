@@ -1,31 +1,38 @@
-
 using UnityEngine;
 
 public class CameraSwitcher : MonoBehaviour
 {
-    // The two cameras in our scene
+    // The two existing cameras
     public Camera satelliteCamera;
     public Camera earthCamera;
 
+    // Controller for the four camera views
+    public FourViewCameraController fourViewCameraController;
+
     void Start()
     {
-        // Start with the Earth view
-        satelliteCamera.gameObject.SetActive(false);
-        earthCamera.gameObject.SetActive(true);
-    }
-
-    void Update()
-    {
-        // Press C to change the camera
-        if (Input.GetKeyDown(KeyCode.C))
+        if (fourViewCameraController != null)
         {
-            SwitchCamera();
+            satelliteCamera.gameObject.SetActive(true);
+            earthCamera.gameObject.SetActive(false);
+        }
+        else
+        {
+            // Keep the original two-camera setup as a fallback.
+            satelliteCamera.gameObject.SetActive(false);
+            earthCamera.gameObject.SetActive(true);
         }
     }
 
-    // This method works with both the button and C key
+    // The UI button calls this method to change the view.
     public void SwitchCamera()
     {
+        if (fourViewCameraController != null)
+        {
+            fourViewCameraController.NextView();
+            return;
+        }
+
         bool showingEarth = earthCamera.gameObject.activeSelf;
 
         earthCamera.gameObject.SetActive(!showingEarth);
