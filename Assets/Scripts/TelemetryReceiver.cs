@@ -1,4 +1,7 @@
+
 using UnityEngine;
+using CesiumForUnity;
+using Unity.Mathematics;
 using System;
 using System.IO;
 using System.Net.Sockets;
@@ -8,13 +11,16 @@ using System.Collections.Concurrent;
 
 public class TelemetryReceiver : MonoBehaviour
 {
+    [Header("Telemetry UI")]
     public TelemetryDisplay telemetryDisplay;
 
     [Header("Satellite Motion")]
     public Transform satellite;
-    public float smoothSpeed = 8f;
+    public float smoothSpeed = 3f;
 
-    // ADDED: Other scripts can read the latest valid Sun direction.
+    [Header("Cesium")]
+    public CesiumGlobeAnchor satelliteGlobeAnchor;
+
     public Vector3 SunDirection { get; private set; }
 
     private readonly ConcurrentQueue<string> messages =
@@ -23,8 +29,9 @@ public class TelemetryReceiver : MonoBehaviour
     private TcpClient client;
     private volatile bool running;
 
-    private Vector3 targetPosition;
+    private double3 targetLongitudeLatitudeHeight;
     private Quaternion targetRotation;
+
     private bool hasPosition = false;
 
     [Serializable]
@@ -36,19 +43,35 @@ public class TelemetryReceiver : MonoBehaviour
         public float velocity;
         public bool inEclipse;
 
+        // Original Unity position fields
         public float posX;
         public float posY;
         public float posZ;
 
+        // Geographic position for Cesium
+        public double latitude;
+        public double longitude;
+        public double height;
+
+        // Satellite attitude
         public float rotX;
         public float rotY;
         public float rotZ;
         public float rotW;
 
-        // ADDED: Unity-coordinate components of the Sun direction.
+        // Sun direction
         public float sunX;
         public float sunY;
         public float sunZ;
+    }
+
+    void Awake()
+    {
+        if (satellite != null && satelliteGlobeAnchor == null)
+        {
+            satelliteGlobeAnchor =
+                satellite.GetComponent<CesiumGlobeAnchor>();
+        }
     }
 
     void Start()
@@ -69,7 +92,7 @@ public class TelemetryReceiver : MonoBehaviour
                     connection.Connect("127.0.0.1", 8100);
 
                     using (StreamReader reader =
-                           new StreamReader(connection.GetStream()))
+                        new StreamReader(connection.GetStream()))
                     {
                         string line;
 
@@ -83,11 +106,13 @@ public class TelemetryReceiver : MonoBehaviour
             }
             catch (Exception)
             {
-                // Retry if Python is not running.
+                // Retry when the Python streamer is unavailable.
             }
 
             if (running)
+            {
                 Thread.Sleep(1000);
+            }
         }
     }
 
@@ -103,7 +128,6 @@ public class TelemetryReceiver : MonoBehaviour
                 if (packet == null)
                     continue;
 
-                // ADDED: Store the latest valid Sun direction.
                 Vector3 incomingSunDirection = new Vector3(
                     packet.sunX,
                     packet.sunY,
@@ -112,10 +136,10 @@ public class TelemetryReceiver : MonoBehaviour
 
                 if (incomingSunDirection.sqrMagnitude > 0.0001f)
                 {
-                    SunDirection = incomingSunDirection.normalized;
+                    SunDirection =
+                        incomingSunDirection.normalized;
                 }
 
-                // Update the existing telemetry dashboard.
                 if (telemetryDisplay != null)
                 {
                     telemetryDisplay.SetTelemetry(
@@ -125,14 +149,16 @@ public class TelemetryReceiver : MonoBehaviour
                     );
                 }
 
-                // Store the latest satellite position.
-                targetPosition = new Vector3(
-                    packet.posX,
-                    packet.posY,
-                    packet.posZ
+                // Cesium expects:
+                // X = longitude in degrees
+                // Y = latitude in degrees
+                // Z = height in metres
+                targetLongitudeLatitudeHeight = new double3(
+                    packet.longitude,
+                    packet.latitude,
+                    packet.height
                 );
 
-                // Store the latest satellite orientation.
                 targetRotation = new Quaternion(
                     packet.rotX,
                     packet.rotY,
@@ -140,40 +166,49 @@ public class TelemetryReceiver : MonoBehaviour
                     packet.rotW
                 ).normalized;
 
-                // Snap to the first received position.
-                if (!hasPosition && satellite != null)
+                if (!hasPosition && satelliteGlobeAnchor != null)
                 {
-                    satellite.position = targetPosition;
-                    satellite.rotation = targetRotation;
+                    satelliteGlobeAnchor.longitudeLatitudeHeight =
+                        targetLongitudeLatitudeHeight;
                 }
 
                 hasPosition = true;
             }
             catch (Exception e)
             {
-                Debug.LogWarning("Telemetry error: " + e.Message);
+                Debug.LogWarning(
+                    "Telemetry error: " + e.Message
+                );
             }
         }
 
-        // Smoothly move the satellite toward the latest
-        // simulator position and orientation.
-        if (hasPosition && satellite != null)
+        if (hasPosition && satelliteGlobeAnchor != null)
         {
-            float blend = 1f - Mathf.Exp(
+            double blend = 1.0 - Math.Exp(
                 -smoothSpeed * Time.deltaTime
             );
 
-            satellite.position = Vector3.Lerp(
-                satellite.position,
-                targetPosition,
-                blend
+            double3 current =
+                satelliteGlobeAnchor.longitudeLatitudeHeight;
+
+            // Interpolate longitude along the shortest arc.
+            double longitudeDifference =
+                targetLongitudeLatitudeHeight.x - current.x;
+
+            longitudeDifference =
+                (longitudeDifference + 540.0) % 360.0 - 180.0;
+
+            double3 next = new double3(
+                current.x + longitudeDifference * blend,
+                current.y +
+                    (targetLongitudeLatitudeHeight.y - current.y)
+                    * blend,
+                current.z +
+                    (targetLongitudeLatitudeHeight.z - current.z)
+                    * blend
             );
 
-            satellite.rotation = Quaternion.Slerp(
-                satellite.rotation,
-                targetRotation,
-                blend
-            );
+            satelliteGlobeAnchor.longitudeLatitudeHeight = next;
         }
     }
 

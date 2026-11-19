@@ -1,5 +1,7 @@
+
 using UnityEngine;
 using TMPro;
+using CesiumForUnity;
 
 public class FourViewCameraController : MonoBehaviour
 {
@@ -16,17 +18,20 @@ public class FourViewCameraController : MonoBehaviour
     public Transform earth;
     public TelemetryReceiver telemetryReceiver;
 
+    [Header("Cesium")]
+    public CesiumGeoreference cesiumGeoreference;
+
     [Header("View Label")]
     public TMP_Text viewLabel;
 
     [Header("Earth-Aligned View")]
-    public float earthViewDistance = 1.5f;
-    public float earthViewHeight = 0.6f;
-    public float trailingDistance = 0.8f;
+    public float earthViewDistance = 3f;
+    public float earthViewHeight = 1f;
+    public float trailingDistance = 2f;
 
     [Header("Spacecraft-Aligned Views")]
-    public float spacecraftViewDistance = 0.4f;
-    public float spacecraftClearance = 0.35f;
+    public float spacecraftViewDistance = 2f;
+    public float spacecraftClearance = 0.5f;
 
     [Header("Earth Clearance")]
     public float earthRadiusFallback = 5f;
@@ -42,15 +47,21 @@ public class FourViewCameraController : MonoBehaviour
 
     private View currentView = View.Earth;
     private float zoomScale = 1f;
+    private bool initialized = false;
 
     void Start()
     {
+        if (cesiumGeoreference == null)
+        {
+            cesiumGeoreference =
+                FindFirstObjectByType<CesiumGeoreference>();
+        }
+
         UpdateViewLabel();
     }
 
     void Update()
     {
-        // Mouse-wheel zoom for desktop testing.
         float scroll = Input.mouseScrollDelta.y;
 
         if (Mathf.Abs(scroll) > 0.01f)
@@ -62,12 +73,10 @@ public class FourViewCameraController : MonoBehaviour
     public void NextView()
     {
         currentView = (View)(((int)currentView + 1) % 4);
+        initialized = false;
         UpdateViewLabel();
-
-        Debug.Log("Camera view: " + currentView);
     }
 
-    // These can be connected to VR zoom buttons later.
     public void ZoomIn()
     {
         SetZoomScale(zoomScale - zoomStep);
@@ -78,10 +87,10 @@ public class FourViewCameraController : MonoBehaviour
         SetZoomScale(zoomScale + zoomStep);
     }
 
-    private void SetZoomScale(float newZoomScale)
+    private void SetZoomScale(float value)
     {
         zoomScale = Mathf.Clamp(
-            newZoomScale,
+            value,
             minZoomScale,
             maxZoomScale
         );
@@ -90,81 +99,70 @@ public class FourViewCameraController : MonoBehaviour
     private void UpdateViewLabel()
     {
         if (viewLabel == null)
-        {
             return;
-        }
-
-        string viewName;
-
-        switch (currentView)
-        {
-            case View.Earth:
-                viewName = "Earth";
-                break;
-
-            case View.Sun:
-                viewName = "Sun";
-                break;
-
-            case View.Payload:
-                viewName = "Payload";
-                break;
-
-            default:
-                viewName = "Solar Panels";
-                break;
-        }
 
         viewLabel.text =
-            viewName + " View (" + ((int)currentView + 1) + "/4)";
+            currentView + " View (" +
+            ((int)currentView + 1) + "/4)";
     }
 
     void LateUpdate()
     {
-        if (satellite == null || earth == null)
-        {
+        if (satellite == null)
             return;
+
+        Vector3 satellitePosition = satellite.position;
+
+        // Cesium's local up direction changes with geographic
+        // position. Use the globe anchor when available.
+        Vector3 radial = satellite.up;
+
+        CesiumGlobeAnchor anchor =
+            satellite.GetComponent<CesiumGlobeAnchor>();
+
+        if (anchor != null && cesiumGeoreference != null)
+        {
+            radial = satellitePosition -
+                cesiumGeoreference.transform.position;
         }
+
+        if (radial.sqrMagnitude < 0.0001f)
+            radial = Vector3.up;
+
+        radial.Normalize();
+
+        Vector3 tangent = Vector3.ProjectOnPlane(
+            satellite.forward,
+            radial
+        );
+
+        if (tangent.sqrMagnitude < 0.0001f)
+        {
+            tangent = Vector3.ProjectOnPlane(
+                Vector3.forward,
+                radial
+            );
+        }
+
+        tangent.Normalize();
 
         Vector3 targetPosition;
-        Vector3 viewUp;
+        Vector3 targetUp = radial;
 
-        Vector3 radial =
-            (satellite.position - earth.position).normalized;
-
-        Vector3 orbitalTangent = Vector3.Cross(Vector3.up, radial);
-
-        if (orbitalTangent.sqrMagnitude > 0.0001f)
-        {
-            orbitalTangent.Normalize();
-        }
-        else
-        {
-            orbitalTangent = satellite.right;
-        }
-
-        float viewDistance;
-
-        if (currentView == View.Payload ||
-            currentView == View.SolarPanels)
-        {
-            viewDistance = spacecraftViewDistance * zoomScale;
-        }
-        else
-        {
-            viewDistance = earthViewDistance * zoomScale;
-        }
+        float distance =
+            (currentView == View.Payload ||
+             currentView == View.SolarPanels)
+                ? spacecraftViewDistance * zoomScale
+                : earthViewDistance * zoomScale;
 
         switch (currentView)
         {
             case View.Earth:
                 targetPosition =
-                    satellite.position
-                    + radial * viewDistance
-                    - orbitalTangent * trailingDistance * zoomScale
-                    + Vector3.up * earthViewHeight * zoomScale;
-
-                viewUp = Vector3.up;
+                    satellitePosition +
+                    radial * distance -
+                    tangent * trailingDistance * zoomScale +
+                    radial * earthViewHeight * zoomScale;
                 break;
 
             case View.Sun:
@@ -174,99 +172,95 @@ public class FourViewCameraController : MonoBehaviour
                         : Vector3.zero;
 
                 if (sunDirection.sqrMagnitude < 0.0001f)
-                {
                     sunDirection = radial;
-                }
 
                 sunDirection.Normalize();
 
                 targetPosition =
-                    satellite.position - sunDirection * viewDistance;
-
-                viewUp = Vector3.up;
+                    satellitePosition -
+                    sunDirection * distance;
                 break;
 
             case View.Payload:
                 targetPosition =
-                    satellite.position
-                    + satellite.forward * viewDistance;
+                    satellitePosition +
+                    satellite.forward * distance;
 
-                viewUp = satellite.up;
+                targetUp = satellite.up;
                 break;
 
             default:
                 targetPosition =
-                    satellite.position
-                    + satellite.up * viewDistance;
+                    satellitePosition +
+                    satellite.up * distance;
 
-                viewUp = satellite.forward;
+                targetUp = satellite.forward;
                 break;
         }
 
-        targetPosition = KeepOutsideSatellite(targetPosition);
-        targetPosition = KeepOutsideEarth(targetPosition, radial);
-
-        Vector3 lookDirection = satellite.position - targetPosition;
-
-        if (lookDirection.sqrMagnitude < 0.0001f)
-        {
-            return;
-        }
-
-        Vector3.OrthoNormalize(ref lookDirection, ref viewUp);
-
-        float blend = 1f - Mathf.Exp(
-            -smoothSpeed * Time.deltaTime
-        );
-
-        Vector3 smoothedPosition = Vector3.Lerp(
-            transform.position,
-            targetPosition,
-            blend
-        );
-
-        // Keep the camera outside the models while it moves between views.
-        smoothedPosition = KeepOutsideSatellite(smoothedPosition);
-        smoothedPosition = KeepOutsideEarth(smoothedPosition, radial);
-
-        transform.position = smoothedPosition;
-
-        Quaternion targetRotation = Quaternion.LookRotation(
-            satellite.position - transform.position,
-            viewUp
-        );
-
-        transform.rotation = Quaternion.Slerp(
-            transform.rotation,
-            targetRotation,
-            blend
-        );
-    }
-
-    private Vector3 KeepOutsideSatellite(Vector3 cameraPosition)
-    {
-        Vector3 offset = cameraPosition - satellite.position;
+        Vector3 offset =
+            targetPosition - satellitePosition;
 
         if (offset.sqrMagnitude < 0.0001f)
-        {
-            offset = satellite.forward;
-        }
+            offset = radial;
 
-        Vector3 direction = offset.normalized;
         float minimumDistance =
-            GetSatelliteExtentAlong(direction) + spacecraftClearance;
+            GetSatelliteExtentAlong(offset.normalized) +
+            spacecraftClearance;
 
         if (offset.magnitude < minimumDistance)
         {
-            return satellite.position + direction * minimumDistance;
+            targetPosition =
+                satellitePosition +
+                offset.normalized * minimumDistance;
         }
 
-        return cameraPosition;
+        // Teleport the camera to its first valid position.
+        // This avoids interpolating from the old scene origin
+        // to a satellite hundreds of kilometres away.
+        if (!initialized)
+        {
+            transform.position = targetPosition;
+            initialized = true;
+        }
+        else
+        {
+            float blend =
+                1f - Mathf.Exp(
+                    -smoothSpeed * Time.deltaTime
+                );
+
+            transform.position = Vector3.Lerp(
+                transform.position,
+                targetPosition,
+                blend
+            );
+        }
+
+        Vector3 lookDirection =
+            satellitePosition - transform.position;
+
+        if (lookDirection.sqrMagnitude < 0.0001f)
+            return;
+
+        if (Vector3.Cross(lookDirection, targetUp)
+            .sqrMagnitude < 0.0001f)
+        {
+            targetUp = tangent;
+        }
+
+        Quaternion rotation = Quaternion.LookRotation(
+            lookDirection,
+            targetUp
+        );
+
+        transform.rotation = rotation;
     }
 
     private float GetSatelliteExtentAlong(Vector3 direction)
     {
         float maximumProjection = 0f;
+
         Renderer[] renderers =
             satellite.GetComponentsInChildren<Renderer>();
 
@@ -284,57 +278,20 @@ public class FourViewCameraController : MonoBehaviour
             Vector3 extents = bounds.extents;
 
             float projectedExtent =
-                Mathf.Abs(direction.x) * extents.x
-                + Mathf.Abs(direction.y) * extents.y
-                + Mathf.Abs(direction.z) * extents.z;
+                Mathf.Abs(direction.x) * extents.x +
+                Mathf.Abs(direction.y) * extents.y +
+                Mathf.Abs(direction.z) * extents.z;
 
             float projection =
-                Vector3.Dot(bounds.center - satellite.position, direction)
-                + projectedExtent;
+                Vector3.Dot(
+                    bounds.center - satellite.position,
+                    direction
+                ) + projectedExtent;
 
             maximumProjection =
                 Mathf.Max(maximumProjection, projection);
         }
 
         return maximumProjection;
-    }
-
-    private Vector3 KeepOutsideEarth(
-        Vector3 cameraPosition,
-        Vector3 fallbackDirection
-    )
-    {
-        Vector3 offset = cameraPosition - earth.position;
-        float minimumRadius = GetEarthRadius() + earthClearance;
-
-        if (offset.magnitude < minimumRadius)
-        {
-            Vector3 direction = offset.sqrMagnitude > 0.0001f
-                ? offset.normalized
-                : fallbackDirection.normalized;
-
-            return earth.position + direction * minimumRadius;
-        }
-
-        return cameraPosition;
-    }
-
-    private float GetEarthRadius()
-    {
-        Renderer earthRenderer =
-            earth.GetComponentInChildren<Renderer>();
-
-        if (earthRenderer == null)
-        {
-            return earthRadiusFallback;
-        }
-
-        Vector3 extents = earthRenderer.bounds.extents;
-
-        return Mathf.Max(
-            extents.x,
-            extents.y,
-            extents.z
-        );
     }
 }
