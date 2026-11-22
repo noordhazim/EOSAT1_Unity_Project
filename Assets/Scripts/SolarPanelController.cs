@@ -85,7 +85,6 @@ public class SolarPanelController : MonoBehaviour
         }
 
         float progressSpeed = Mathf.Max(0f, rotationSpeed) / travel;
-
         progress = Mathf.MoveTowards(
             progress,
             targetProgress,
@@ -121,7 +120,6 @@ public class SolarPanelController : MonoBehaviour
 
         Vector3 euler = hinge.localEulerAngles;
         float currentAngle = GetAxisAngle(euler);
-
         float newAngle = Mathf.MoveTowardsAngle(
             currentAngle,
             targetAngle,

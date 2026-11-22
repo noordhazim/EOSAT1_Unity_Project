@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 using TMPro;
 
 public class FourViewCameraController : MonoBehaviour
@@ -8,7 +9,8 @@ public class FourViewCameraController : MonoBehaviour
         Earth,
         Sun,
         Payload,
-        SolarPanels
+        SolarPanels,
+        Free
     }
 
     [Header("Objects")]
@@ -30,18 +32,28 @@ public class FourViewCameraController : MonoBehaviour
 
     [Header("Earth Clearance")]
     public float earthRadiusFallback = 5f;
-    public float earthClearance = 0.5f;
+    public float earthClearance = 0.1f;
 
     [Header("Camera Movement")]
     public float smoothSpeed = 5f;
 
-    [Header("Zoom")]
+    [Header("Preset Zoom")]
     public float zoomStep = 0.1f;
     public float minZoomScale = 0.5f;
     public float maxZoomScale = 3f;
 
+    [Header("Free View Controls")]
+    public float freeOrbitSpeed = 4f;
+    public float freeZoomSpeed = 2f;
+    public float minFreeDistance = 0.5f;
+    public float maxFreeDistance = 30f;
+
     private View currentView = View.Earth;
     private float zoomScale = 1f;
+
+    private float freeYaw;
+    private float freePitch;
+    private float freeDistance = 3f;
 
     void Start()
     {
@@ -50,32 +62,142 @@ public class FourViewCameraController : MonoBehaviour
 
     void Update()
     {
-        // Mouse-wheel zoom for desktop testing.
-        float scroll = Input.mouseScrollDelta.y;
+        if (satellite == null)
+            return;
 
-        if (Mathf.Abs(scroll) > 0.01f)
+        bool pointerOverUI =
+            EventSystem.current != null &&
+            EventSystem.current.IsPointerOverGameObject();
+
+        if (currentView == View.Free)
         {
-            SetZoomScale(zoomScale - scroll * zoomStep);
+            // Drag in the Game view to orbit around the satellite.
+            if (Input.GetMouseButton(0) && !pointerOverUI)
+            {
+                freeYaw += Input.GetAxis("Mouse X") * freeOrbitSpeed;
+                freePitch -= Input.GetAxis("Mouse Y") * freeOrbitSpeed;
+                freePitch = Mathf.Clamp(freePitch, -80f, 80f);
+            }
+
+            // Scroll to move closer to or farther from the satellite.
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > 0.01f && !pointerOverUI)
+            {
+                freeDistance = Mathf.Clamp(
+                    freeDistance - scroll * freeZoomSpeed,
+                    minFreeDistance,
+                    maxFreeDistance
+                );
+            }
+        }
+        else
+        {
+            // Preset views zoom in and out while respecting the safety clamps.
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > 0.01f && !pointerOverUI)
+            {
+                SetZoomScale(zoomScale - scroll * zoomStep);
+            }
         }
     }
 
+    // Preserves the existing cycle button, now cycling through all five views.
     public void NextView()
     {
-        currentView = (View)(((int)currentView + 1) % 4);
+        int next = ((int)currentView + 1) % 5;
+        SetView((View)next);
+    }
+
+    // Connect these methods to the Dashboard camera buttons.
+    public void ShowEarthView() => SetView(View.Earth);
+    public void ShowSunView() => SetView(View.Sun);
+    public void ShowPayloadView() => SetView(View.Payload);
+    public void ShowSolarPanelsView() => SetView(View.SolarPanels);
+    public void ShowFreeView() => SetView(View.Free);
+
+    // Reset returns to the Earth view at its default zoom.
+    public void ResetView()
+    {
+        zoomScale = 1f;
+        SetView(View.Earth);
+    }
+
+    public void ZoomIn()
+    {
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance - freeZoomSpeed,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale - zoomStep);
+        }
+    }
+
+    public void ZoomOut()
+    {
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance + freeZoomSpeed,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale + zoomStep);
+        }
+    }
+
+    private void SetView(View view)
+    {
+        if (view == View.Free && currentView != View.Free)
+            InitializeFreeViewFromCurrentCamera();
+
+        currentView = view;
         UpdateViewLabel();
 
         Debug.Log("Camera view: " + currentView);
     }
 
-    // These can be connected to VR zoom buttons later.
-    public void ZoomIn()
+    private void InitializeFreeViewFromCurrentCamera()
     {
-        SetZoomScale(zoomScale - zoomStep);
+        if (satellite == null)
+            return;
+
+        Vector3 offset = transform.position - satellite.position;
+
+        if (offset.sqrMagnitude < 0.0001f)
+            offset = Vector3.forward * 3f;
+
+        freeDistance = Mathf.Clamp(
+            offset.magnitude,
+            minFreeDistance,
+            maxFreeDistance
+        );
+
+        Vector3 direction = offset.normalized;
+        freeYaw = Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg;
+        freePitch = Mathf.Asin(
+            Mathf.Clamp(direction.y, -1f, 1f)
+        ) * Mathf.Rad2Deg;
     }
 
-    public void ZoomOut()
+    private Vector3 GetFreeDirection()
     {
-        SetZoomScale(zoomScale + zoomStep);
+        float yawRadians = freeYaw * Mathf.Deg2Rad;
+        float pitchRadians = freePitch * Mathf.Deg2Rad;
+
+        return new Vector3(
+            Mathf.Cos(pitchRadians) * Mathf.Sin(yawRadians),
+            Mathf.Sin(pitchRadians),
+            Mathf.Cos(pitchRadians) * Mathf.Cos(yawRadians)
+        ).normalized;
     }
 
     private void SetZoomScale(float newZoomScale)
@@ -90,9 +212,7 @@ public class FourViewCameraController : MonoBehaviour
     private void UpdateViewLabel()
     {
         if (viewLabel == null)
-        {
             return;
-        }
 
         string viewName;
 
@@ -101,52 +221,54 @@ public class FourViewCameraController : MonoBehaviour
             case View.Earth:
                 viewName = "Earth";
                 break;
-
             case View.Sun:
                 viewName = "Sun";
                 break;
-
             case View.Payload:
                 viewName = "Payload";
                 break;
-
-            default:
+            case View.SolarPanels:
                 viewName = "Solar Panels";
+                break;
+            default:
+                viewName = "Free";
                 break;
         }
 
         viewLabel.text =
-            viewName + " View (" + ((int)currentView + 1) + "/4)";
+            viewName + " View (" + ((int)currentView + 1) + "/5)";
     }
 
     void LateUpdate()
     {
         if (satellite == null || earth == null)
-        {
             return;
-        }
 
-        Vector3 targetPosition;
-        Vector3 viewUp;
+        Vector3 radial = satellite.position - earth.position;
 
-        Vector3 radial =
-            (satellite.position - earth.position).normalized;
+        if (radial.sqrMagnitude < 0.0001f)
+            return;
+
+        radial.Normalize();
 
         Vector3 orbitalTangent = Vector3.Cross(Vector3.up, radial);
 
-        if (orbitalTangent.sqrMagnitude > 0.0001f)
-        {
-            orbitalTangent.Normalize();
-        }
-        else
-        {
-            orbitalTangent = satellite.right;
-        }
+        if (orbitalTangent.sqrMagnitude < 0.0001f)
+            orbitalTangent = Vector3.Cross(Vector3.forward, radial);
+
+        if (orbitalTangent.sqrMagnitude < 0.0001f)
+            orbitalTangent = Vector3.Cross(Vector3.right, radial);
+
+        orbitalTangent.Normalize();
 
         float viewDistance;
 
-        if (currentView == View.Payload ||
-            currentView == View.SolarPanels)
+        if (currentView == View.Free)
+        {
+            viewDistance = freeDistance;
+        }
+        else if (currentView == View.Payload ||
+                 currentView == View.SolarPanels)
         {
             viewDistance = spacecraftViewDistance * zoomScale;
         }
@@ -154,6 +276,9 @@ public class FourViewCameraController : MonoBehaviour
         {
             viewDistance = earthViewDistance * zoomScale;
         }
+
+        Vector3 targetPosition;
+        Vector3 viewUp;
 
         switch (currentView)
         {
@@ -168,38 +293,66 @@ public class FourViewCameraController : MonoBehaviour
                 break;
 
             case View.Sun:
+            {
                 Vector3 sunDirection =
                     telemetryReceiver != null
                         ? telemetryReceiver.SunDirection
                         : Vector3.zero;
 
                 if (sunDirection.sqrMagnitude < 0.0001f)
-                {
                     sunDirection = radial;
-                }
 
-                sunDirection.Normalize();
+                Vector3 sunViewDirection = GetOutwardViewDirection(
+                    radial,
+                    -sunDirection,
+                    1f,
+                    orbitalTangent
+                );
 
                 targetPosition =
-                    satellite.position - sunDirection * viewDistance;
+                    satellite.position + sunViewDirection * viewDistance;
 
                 viewUp = Vector3.up;
                 break;
+            }
 
             case View.Payload:
+            {
+                Vector3 payloadViewDirection = GetOutwardViewDirection(
+                    radial,
+                    satellite.forward,
+                    0.35f,
+                    orbitalTangent
+                );
+
                 targetPosition =
-                    satellite.position
-                    + satellite.forward * viewDistance;
+                    satellite.position + payloadViewDirection * viewDistance;
 
                 viewUp = satellite.up;
                 break;
+            }
 
-            default:
+            case View.SolarPanels:
+            {
+                Vector3 panelViewDirection = GetOutwardViewDirection(
+                    radial,
+                    satellite.up,
+                    0.8f,
+                    orbitalTangent
+                );
+
                 targetPosition =
-                    satellite.position
-                    + satellite.up * viewDistance;
+                    satellite.position + panelViewDirection * viewDistance;
 
                 viewUp = satellite.forward;
+                break;
+            }
+
+            default: // Free view
+                targetPosition =
+                    satellite.position + GetFreeDirection() * freeDistance;
+
+                viewUp = Vector3.up;
                 break;
         }
 
@@ -209,15 +362,19 @@ public class FourViewCameraController : MonoBehaviour
         Vector3 lookDirection = satellite.position - targetPosition;
 
         if (lookDirection.sqrMagnitude < 0.0001f)
-        {
             return;
-        }
 
-        Vector3.OrthoNormalize(ref lookDirection, ref viewUp);
+        viewUp = Vector3.ProjectOnPlane(viewUp, lookDirection);
 
-        float blend = 1f - Mathf.Exp(
-            -smoothSpeed * Time.deltaTime
-        );
+        if (viewUp.sqrMagnitude < 0.0001f)
+            viewUp = Vector3.ProjectOnPlane(Vector3.up, lookDirection);
+
+        if (viewUp.sqrMagnitude < 0.0001f)
+            viewUp = Vector3.ProjectOnPlane(orbitalTangent, lookDirection);
+
+        viewUp.Normalize();
+
+        float blend = 1f - Mathf.Exp(-smoothSpeed * Time.deltaTime);
 
         Vector3 smoothedPosition = Vector3.Lerp(
             transform.position,
@@ -225,15 +382,37 @@ public class FourViewCameraController : MonoBehaviour
             blend
         );
 
-        // Keep the camera outside the models while it moves between views.
         smoothedPosition = KeepOutsideSatellite(smoothedPosition);
         smoothedPosition = KeepOutsideEarth(smoothedPosition, radial);
 
         transform.position = smoothedPosition;
 
+        if (currentView == View.Free)
+        {
+            // Keep free-view zoom in sync with safety-clamped camera distance.
+            freeDistance = Mathf.Clamp(
+                Vector3.Distance(transform.position, satellite.position),
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+
+        Vector3 finalLookDirection = satellite.position - transform.position;
+
+        if (finalLookDirection.sqrMagnitude < 0.0001f)
+            return;
+
+        Vector3 finalUp = Vector3.ProjectOnPlane(viewUp, finalLookDirection);
+
+        if (finalUp.sqrMagnitude < 0.0001f)
+            finalUp = Vector3.ProjectOnPlane(Vector3.up, finalLookDirection);
+
+        if (finalUp.sqrMagnitude < 0.0001f)
+            finalUp = Vector3.ProjectOnPlane(orbitalTangent, finalLookDirection);
+
         Quaternion targetRotation = Quaternion.LookRotation(
-            satellite.position - transform.position,
-            viewUp
+            finalLookDirection,
+            finalUp.normalized
         );
 
         transform.rotation = Quaternion.Slerp(
@@ -243,23 +422,39 @@ public class FourViewCameraController : MonoBehaviour
         );
     }
 
+    private Vector3 GetOutwardViewDirection(
+        Vector3 radial,
+        Vector3 preferredSide,
+        float sideWeight,
+        Vector3 fallbackSide
+    )
+    {
+        Vector3 side = Vector3.ProjectOnPlane(preferredSide, radial);
+
+        if (side.sqrMagnitude < 0.0001f)
+            side = Vector3.ProjectOnPlane(fallbackSide, radial);
+
+        if (side.sqrMagnitude < 0.0001f)
+            side = Vector3.Cross(Vector3.forward, radial);
+
+        side.Normalize();
+
+        return (radial + side * sideWeight).normalized;
+    }
+
     private Vector3 KeepOutsideSatellite(Vector3 cameraPosition)
     {
         Vector3 offset = cameraPosition - satellite.position;
 
         if (offset.sqrMagnitude < 0.0001f)
-        {
             offset = satellite.forward;
-        }
 
         Vector3 direction = offset.normalized;
         float minimumDistance =
             GetSatelliteExtentAlong(direction) + spacecraftClearance;
 
         if (offset.magnitude < minimumDistance)
-        {
             return satellite.position + direction * minimumDistance;
-        }
 
         return cameraPosition;
     }
@@ -292,8 +487,7 @@ public class FourViewCameraController : MonoBehaviour
                 Vector3.Dot(bounds.center - satellite.position, direction)
                 + projectedExtent;
 
-            maximumProjection =
-                Mathf.Max(maximumProjection, projection);
+            maximumProjection = Mathf.Max(maximumProjection, projection);
         }
 
         return maximumProjection;
@@ -325,16 +519,10 @@ public class FourViewCameraController : MonoBehaviour
             earth.GetComponentInChildren<Renderer>();
 
         if (earthRenderer == null)
-        {
             return earthRadiusFallback;
-        }
 
         Vector3 extents = earthRenderer.bounds.extents;
 
-        return Mathf.Max(
-            extents.x,
-            extents.y,
-            extents.z
-        );
+        return Mathf.Max(extents.x, extents.y, extents.z);
     }
 }
