@@ -4,8 +4,10 @@ using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 
-// Builds a reference-style EOSAT dashboard at runtime. Keeps the user's
-// existing TelemetryDisplay, SolarPanelController, and FourViewCameraController.
+// Integration version: generate ONLY the top telemetry bar and bottom playback bar.
+// The left navigation, solar wings, camera controls and flight-path UI belong to
+// Noor's editable SideMenuPanel prefab (a child of SatelliteUI).
+// Existing telemetry, camera and flight mechanics are not changed.
 public class EOSATDashboardBuilder : MonoBehaviour
 {
     [Header("Existing components")]
@@ -27,20 +29,15 @@ public class EOSATDashboardBuilder : MonoBehaviour
 
     private RectTransform root;
     private TMP_Text altitudeText, velocityText, sunText, connectionText;
-    private TMP_Text wingText, currentTimeText, endTimeText, playText, replayStatus;
+    private TMP_Text currentTimeText, endTimeText, playText, replayStatus;
     private Button[] speedButtons = new Button[3];
-    private Button[] cameraButtons = new Button[4];
-    private Button wingCommandButton;
     private TMP_Text replayChip;
     private Slider timeline;
-    private bool orbitVisible;
     private Sprite roundedSprite;
 
     // Sampled to match the supplied final-product image: near-black navy,
     // dark indigo cards, cyan accents only on outlines and active controls.
     private static readonly Color Back = Hex("000B15", .96f);
-    private static readonly Color Panel = Hex("011422", .96f);
-    private static readonly Color Card = Hex("071D30", .98f);
     private static readonly Color ButtonBack = Hex("10283C", .99f);
     private static readonly Color Active = Hex("003C49", 1f);
     private static readonly Color Border = Hex("00BFE2", .55f);
@@ -75,7 +72,7 @@ public class EOSATDashboardBuilder : MonoBehaviour
         roundedSprite = BuildRoundedSprite();
         if (hideLegacyPanels)
         {
-            foreach (string name in new[] { "SatelliteInfoPanel", "SwitchCameraButton", "SatelliteControlPanel", "SideMenuPanel", "CameraControlPanel" })
+            foreach (string name in new[] { "SatelliteInfoPanel", "SwitchCameraButton", "SatelliteControlPanel", "CameraControlPanel" })
             {
                 Transform legacy = transform.Find(name);
                 if (legacy == null) continue;
@@ -93,11 +90,18 @@ public class EOSATDashboardBuilder : MonoBehaviour
         }
         root = Rect("EOSAT Dashboard (Generated)", transform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
         root.SetAsLastSibling();
+        // The imported prefab must stay enabled even if a previous version of
+        // this dashboard disabled it during Play Mode. No duplicate side UI.
+        Transform noorPanel = transform.Find("SideMenuPanel");
+        if (noorPanel != null)
+        {
+            noorPanel.gameObject.SetActive(true);
+            BindNoorCameraButtons(noorPanel);
+        }
+        else Debug.LogWarning("EOSAT dashboard: SideMenuPanel not found under SatelliteUI. The top and playback bars will still work.");
+
         BuildTop();
-        BuildLeft();
-        BuildRight();
         BuildBottom();
-        orbitVisible = orbitPath != null && orbitPath.activeSelf;
     }
 
     private void Update()
@@ -125,12 +129,7 @@ public class EOSATDashboardBuilder : MonoBehaviour
                 speedButtons[i].interactable = officialVR.CanControlPlayback;
                 Tint(speedButtons[i], Mathf.Abs(officialVR.PlaybackSpeed - speeds[i]) < .01f);
             }
-            if (wingCommandButton != null)
-            {
-                wingCommandButton.interactable = officialVR.IsLive;
-                TMP_Text label = wingCommandButton.GetComponentInChildren<TMP_Text>();
-                if (label != null) label.text = officialVR.IsLive ? "REQUEST DEPLOY BOTH" : "REPLAY · READ ONLY";
-            }
+
         }
         else if (telemetryReceiver != null)
         {
@@ -166,22 +165,7 @@ public class EOSATDashboardBuilder : MonoBehaviour
             sunText.text = eclipsed ? "ECLIPSE" : "SUNLIGHT";
             sunText.color = eclipsed ? Muted : Gold;
         }
-        if (officialVR != null && officialVR.IsOfficial)
-        {
-            wingText.text = "Y+ " + (officialVR.WingPyFraction * 100f).ToString("F0") + "%  /  Y- " +
-                (officialVR.WingMyFraction * 100f).ToString("F0") + "%";
-            wingText.color = Green;
-        }
-        else if (solarPanels != null)
-        {
-            wingText.text = solarPanels.panelsDeployed ? "DEPLOYED / DEPLOYING" : "STOWED / RETRACTING";
-            wingText.color = solarPanels.panelsDeployed ? Green : Muted;
-        }
-        if (fourViewController != null)
-        {
-            for (int i = 0; i < cameraButtons.Length; i++)
-                Tint(cameraButtons[i], (int)fourViewController.CurrentView == i);
-        }
+
     }
 
     private float ReadFloat(string property, float fallback)
@@ -316,82 +300,6 @@ public class EOSATDashboardBuilder : MonoBehaviour
             new Vector2(-14f, 0f), TextAlignmentOptions.Center, true);
     }
 
-    private void BuildLeft()
-    {
-        RectTransform p = Box("Left satellite controls", root, new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(22f, -519f), new Vector2(337f, -89f), Panel, true);
-        Text("Tabs", p, "Dashboard     Satellite     Telemetry     Settings", 13f, White,
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(15f, -48f), new Vector2(-15f, -6f));
-        Text("Solar wings", p, "SOLAR WINGS", 15f, Muted,
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(16f, -92f), new Vector2(-15f, -56f), bold: true);
-        RectTransform card = Box("Solar wing card", p, new Vector2(0f, 1f), new Vector2(1f, 1f),
-            new Vector2(15f, -248f), new Vector2(-15f, -99f), Card);
-        Text("Wing name", card, "Wing +Y / -Y", 16f, White,
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(12f, -42f), new Vector2(-12f, -8f), bold: true);
-        wingText = Text("Wing status", card, "STOWED", 14f, Green,
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(12f, -70f), new Vector2(-12f, -38f));
-        Box("Wing progress", card, new Vector2(0f, 1f), new Vector2(1f, 1f),
-            new Vector2(12f, -82f), new Vector2(-12f, -77f), Cyan);
-        wingCommandButton = Btn("Deploy retract all", card, "DEPLOY / RETRACT ALL", new Vector2(0f, 0f),
-            new Vector2(1f, 0f), new Vector2(12f, 12f), new Vector2(-12f, 49f),
-            () =>
-            {
-                if (officialVR != null && officialVR.IsOfficial) officialVR.RequestDeployment("deploy_both_wings");
-                else if (solarPanels != null) solarPanels.ToggleSolarPanels();
-            });
-        Text("Antenna heading", p, "ANTENNA", 15f, Muted, new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(16f, -303f), new Vector2(-12f, -260f), bold: true);
-        RectTransform antennaCard = Box("Antenna card", p, new Vector2(0f, 1f), new Vector2(1f, 1f),
-            new Vector2(15f, -350f), new Vector2(-15f, -300f), Card);
-        Text("Antenna state", antennaCard, "UHF whip    NOT WIRED", 13f, White,
-            Vector2.zero, Vector2.one, new Vector2(12f, 0f), new Vector2(-12f, 0f));
-        Text("Wing controls note", p, "NX / PX use the current shared hinge controller", 11f, Muted,
-            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(16f, -390f), new Vector2(-13f, -357f));
-    }
-
-    private void BuildRight()
-    {
-        RectTransform p = Box("Right camera controls", root, Vector2.one, Vector2.one,
-            new Vector2(-338f, -475f), new Vector2(-22f, -89f), Panel, true);
-        Text("Camera title", p, "CAMERA", 16f, White, new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(16f, -44f), new Vector2(-12f, -8f), bold: true);
-        string[] names = { "Earth view", "Sun view", "Payload", "Solar panels" };
-        for (int i = 0; i < 4; i++)
-        {
-            int index = i, row = i / 2, col = i % 2;
-            cameraButtons[i] = Btn("Camera: " + names[i], p, names[i],
-                new Vector2(col * .5f, 1f), new Vector2((col + 1) * .5f, 1f),
-                new Vector2(col == 0 ? 16f : 6f, -94f - row * 49f),
-                new Vector2(col == 0 ? -6f : -16f, -55f - row * 49f),
-                () => ChooseCamera(index), i == 0);
-        }
-        Btn("Axes status", p, "SPACECRAFT AXES  -  NEXT STAGE", new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(16f, -211f), new Vector2(-16f, -172f), () => {});
-        Btn("Orbit toggle", p, "ORBIT PATH     ON / OFF", new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(16f, -258f), new Vector2(-16f, -217f), () =>
-            {
-                orbitVisible = !orbitVisible;
-                if (orbitPath != null) orbitPath.SetActive(orbitVisible);
-            });
-        Text("Flight path", p, "FLIGHT PATH", 15f, Muted, new Vector2(0f, 1f),
-            new Vector2(1f, 1f), new Vector2(16f, -303f), new Vector2(-12f, -265f), bold: true);
-        RectTransform mapCard = Box("Flight map area", p, Vector2.zero, new Vector2(1f, 0f),
-            new Vector2(16f, 18f), new Vector2(-16f, 91f), Card, true);
-        Text("Map placeholder", mapCard, "GROUND TRACK  /  MAP PENDING", 12f, Muted,
-            Vector2.zero, Vector2.one, new Vector2(8f, 0f), new Vector2(-8f, 0f),
-            TextAlignmentOptions.Center);
-    }
-    private void ChooseCamera(int index)
-    {
-        if (fourViewController == null) return;
-        switch (index)
-        {
-            case 0: fourViewController.ShowEarth(); break;
-            case 1: fourViewController.ShowSun(); break;
-            case 2: fourViewController.ShowPayload(); break;
-            case 3: fourViewController.ShowSolarPanels(); break;
-        }
-    }
     private void BuildBottom()
     {
         RectTransform p = Box("Bottom playback bar", root, Vector2.zero, new Vector2(1f, 0f),
@@ -450,6 +358,157 @@ public class EOSATDashboardBuilder : MonoBehaviour
         replayStatus = Text("Playback status", p, "WAITING FOR CSV", 11f, Muted,
             new Vector2(.5f, 0f), new Vector2(.5f, 1f),
             new Vector2(-75f, 20f), new Vector2(75f, 36f), TextAlignmentOptions.Center);
+    }
+
+
+    // Noor's manually edited UI lives in the scene, but prefab export does not
+    // preserve callbacks targeting components elsewhere in that scene. Bind
+    // camera view buttons by their existing names/visible labels without
+    // generating or replacing her UI.
+    private void BindNoorCameraButtons(Transform panel)
+    {
+        if (fourViewController == null && Camera.main != null)
+            fourViewController = Camera.main.GetComponent<FourViewCameraController>();
+        if (fourViewController == null)
+            fourViewController = FindFirstObjectByType<FourViewCameraController>(FindObjectsInactive.Include);
+        if (fourViewController == null)
+        {
+            Debug.LogWarning("EOSAT Noor camera integration: FourViewCameraController was not found on Main Camera. The top and playback bars still work.");
+            return;
+        }
+
+        int count = 0;
+        foreach (Button button in panel.GetComponentsInChildren<Button>(true))
+        {
+            if (button == null) continue;
+            string label = "";
+            TMP_Text tmp = button.GetComponentInChildren<TMP_Text>(true);
+            if (tmp != null) label = tmp.text;
+            else
+            {
+                UnityEngine.UI.Text legacy = button.GetComponentInChildren<UnityEngine.UI.Text>(true);
+                if (legacy != null) label = legacy.text;
+            }
+
+            string key = (button.name + " " + label).ToLowerInvariant();
+            string visibleLabel = label.Trim().ToLowerInvariant();
+            string normalized = key.Replace("_", " ").Replace("-", " ");
+            bool inCameraSection = false;
+            for (Transform t = button.transform.parent; t != null && t != panel.parent; t = t.parent)
+            {
+                if (t.name.ToLowerInvariant().Contains("camera"))
+                {
+                    inCameraSection = true;
+                    break;
+                }
+            }
+            bool isViewControl = normalized.Contains("view") || normalized.Contains("camera") || inCameraSection;
+            FourViewCameraController.View view;
+            if (normalized.Contains("payload") && (isViewControl || visibleLabel == "payload"))
+                view = FourViewCameraController.View.Payload;
+            else if (normalized.Contains("solar") && normalized.Contains("panel") &&
+                     (isViewControl || visibleLabel == "solar panels" || visibleLabel == "solar panel"))
+                view = FourViewCameraController.View.SolarPanels;
+            else if (normalized.Contains("earth") && (isViewControl || visibleLabel == "earth"))
+                view = FourViewCameraController.View.Earth;
+            else if (normalized.Contains("sun") && !normalized.Contains("sunlight") &&
+                     (isViewControl || visibleLabel == "sun"))
+                view = FourViewCameraController.View.Sun;
+            else
+                continue;
+
+            // Runtime listeners execute after any serialized OnClick events.
+            // Existing valid Noor events remain untouched; we simply provide
+            // the connection lost by moving her controls into a prefab.
+            FourViewCameraController.View requested = view;
+            button.onClick.AddListener(() => SelectCameraView(requested));
+            count++;
+        }
+        // Noor's compact Camera Views control may be a TMP dropdown rather
+        // than four separate buttons. Its visible selected value is "Earth view".
+        // Prefab export often loses the scene-component OnValueChanged link.
+        foreach (TMP_Dropdown dropdown in panel.GetComponentsInChildren<TMP_Dropdown>(true))
+        {
+            if (!IsCameraDropdown(dropdown.options)) continue;
+            TMP_Dropdown captured = dropdown;
+            captured.onValueChanged.AddListener(index =>
+            {
+                if (index < 0 || index >= captured.options.Count) return;
+                FourViewCameraController.View requested;
+                if (ParseViewOption(captured.options[index].text, out requested)) SelectCameraView(requested);
+            });
+            count++;
+        }
+        foreach (UnityEngine.UI.Dropdown dropdown in panel.GetComponentsInChildren<UnityEngine.UI.Dropdown>(true))
+        {
+            if (!IsCameraDropdown(dropdown.options)) continue;
+            UnityEngine.UI.Dropdown captured = dropdown;
+            captured.onValueChanged.AddListener(index =>
+            {
+                if (index < 0 || index >= captured.options.Count) return;
+                FourViewCameraController.View requested;
+                if (ParseViewOption(captured.options[index].text, out requested)) SelectCameraView(requested);
+            });
+            count++;
+        }
+        Debug.Log("EOSAT Noor camera integration: connected " + count +
+                  " camera button(s)/dropdown(s). The physical satellite attitude is unchanged.");
+        if (count == 0)
+            Debug.LogWarning("EOSAT Noor camera integration: no camera controls identified inside SideMenuPanel. Check whether the camera buttons/dropdown were included in the exported prefab.");
+    }
+
+    private static bool ParseViewOption(string label, out FourViewCameraController.View view)
+    {
+        string text = (label ?? "").Trim().ToLowerInvariant();
+        if (text.Contains("solar") && (text.Contains("panel") || text.Contains("wing")))
+            { view = FourViewCameraController.View.SolarPanels; return true; }
+        if (text.Contains("earth"))
+            { view = FourViewCameraController.View.Earth; return true; }
+        if (text.Contains("sun") && !text.Contains("sunlight"))
+            { view = FourViewCameraController.View.Sun; return true; }
+        if (text.Contains("payload") || text.Contains("spacecraft"))
+            { view = FourViewCameraController.View.Payload; return true; }
+        view = FourViewCameraController.View.Earth;
+        return false;
+    }
+
+    private static bool IsCameraDropdown(System.Collections.Generic.IList<TMP_Dropdown.OptionData> options)
+    {
+        if (options == null || options.Count < 2) return false;
+        int cameraViewCount = 0;
+        foreach (TMP_Dropdown.OptionData option in options)
+        {
+            FourViewCameraController.View view;
+            if (option != null && ParseViewOption(option.text, out view)) cameraViewCount++;
+        }
+        return cameraViewCount >= 2;
+    }
+
+    private static bool IsCameraDropdown(System.Collections.Generic.IList<UnityEngine.UI.Dropdown.OptionData> options)
+    {
+        if (options == null || options.Count < 2) return false;
+        int cameraViewCount = 0;
+        foreach (UnityEngine.UI.Dropdown.OptionData option in options)
+        {
+            FourViewCameraController.View view;
+            if (option != null && ParseViewOption(option.text, out view)) cameraViewCount++;
+        }
+        return cameraViewCount >= 2;
+    }
+
+    private void SelectCameraView(FourViewCameraController.View view)
+    {
+        if (fourViewController == null) return;
+        switch (view)
+        {
+            case FourViewCameraController.View.Earth: fourViewController.ShowEarth(); break;
+            case FourViewCameraController.View.Sun: fourViewController.ShowSun(); break;
+            case FourViewCameraController.View.Payload: fourViewController.ShowPayload(); break;
+            case FourViewCameraController.View.SolarPanels: fourViewController.ShowSolarPanels(); break;
+        }
+        // If a legacy serialized button callback hid Main Camera, restore it.
+        Camera camera = fourViewController.GetComponent<Camera>();
+        if (camera != null) camera.enabled = true;
     }
 
     private void OnDestroy()

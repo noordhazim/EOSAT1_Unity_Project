@@ -117,11 +117,13 @@ public class EOSATClientCameraRefinement : MonoBehaviour
         switch (views.CurrentView)
         {
             case FourViewCameraController.View.Earth:
-                // Physical camera is on the nadir (+Z client / +Y Unity) deck.
-                // While tumbling, it does NOT always point at the Earth.
-                aim = nadir;
-                target = satellite.position + nadir * Mathf.Max(.05f, nadirDeckCameraOffset);
+                // Operator-stabilized Earth view: always point to Earth's center.
+                // This is a visualization mode, NOT the spacecraft's physical
+                // imager boresight during the early tumbling phase. The body
+                // orientation still follows the real simulator quaternion.
+                target = satellite.position + outward * Mathf.Max(.05f, nadirDeckCameraOffset);
                 target = AboveEarth(target, outward);
+                aim = (earth.position - target).normalized;
                 break;
 
             case FourViewCameraController.View.Sun:
