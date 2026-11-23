@@ -17,6 +17,7 @@ public class FourViewCameraController : MonoBehaviour
     public Transform satellite;
     public Transform earth;
     public TelemetryReceiver telemetryReceiver;
+    public Transform xrOrigin;
 
     [Header("View Label")]
     public TMP_Text viewLabel;
@@ -167,10 +168,10 @@ public class FourViewCameraController : MonoBehaviour
 
     private void InitializeFreeViewFromCurrentCamera()
     {
-        if (satellite == null)
+        if (satellite == null || xrOrigin == null)
             return;
 
-        Vector3 offset = transform.position - satellite.position;
+        Vector3 offset = xrOrigin.position - satellite.position;
 
         if (offset.sqrMagnitude < 0.0001f)
             offset = Vector3.forward * 3f;
@@ -241,7 +242,7 @@ public class FourViewCameraController : MonoBehaviour
 
     void LateUpdate()
     {
-        if (satellite == null || earth == null)
+        if (satellite == null || earth == null || xrOrigin == null)
             return;
 
         Vector3 radial = satellite.position - earth.position;
@@ -377,7 +378,7 @@ public class FourViewCameraController : MonoBehaviour
         float blend = 1f - Mathf.Exp(-smoothSpeed * Time.deltaTime);
 
         Vector3 smoothedPosition = Vector3.Lerp(
-            transform.position,
+            xrOrigin.position,
             targetPosition,
             blend
         );
@@ -385,19 +386,19 @@ public class FourViewCameraController : MonoBehaviour
         smoothedPosition = KeepOutsideSatellite(smoothedPosition);
         smoothedPosition = KeepOutsideEarth(smoothedPosition, radial);
 
-        transform.position = smoothedPosition;
+        xrOrigin.position = smoothedPosition;
 
         if (currentView == View.Free)
         {
-            // Keep free-view zoom in sync with safety-clamped camera distance.
+            // Keep free-view zoom in sync with safety-clamped rig distance.
             freeDistance = Mathf.Clamp(
-                Vector3.Distance(transform.position, satellite.position),
+                Vector3.Distance(xrOrigin.position, satellite.position),
                 minFreeDistance,
                 maxFreeDistance
             );
         }
 
-        Vector3 finalLookDirection = satellite.position - transform.position;
+        Vector3 finalLookDirection = satellite.position - xrOrigin.position;
 
         if (finalLookDirection.sqrMagnitude < 0.0001f)
             return;
@@ -415,8 +416,8 @@ public class FourViewCameraController : MonoBehaviour
             finalUp.normalized
         );
 
-        transform.rotation = Quaternion.Slerp(
-            transform.rotation,
+        xrOrigin.rotation = Quaternion.Slerp(
+            xrOrigin.rotation,
             targetRotation,
             blend
         );
