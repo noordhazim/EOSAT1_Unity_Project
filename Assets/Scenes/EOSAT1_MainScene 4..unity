@@ -9001,6 +9001,7 @@ GameObject:
   - component: {fileID: 1493564064}
   - component: {fileID: 1493564068}
   - component: {fileID: 1493564069}
+  - component: {fileID: 1493564070}
   m_Layer: 5
   m_Name: SatelliteUI
   m_TagString: Untagged
@@ -9125,6 +9126,22 @@ MonoBehaviour:
   smoothSpeed: 3
   flightPathMap: {fileID: 608368302}
   satelliteMapMarker: {fileID: 844036867}
+--- !u!114 &1493564070
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1493564063}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c648de43cea8e0343b025ebe81d47742, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EOSATTopPlaybackOnly
+  officialBridge: {fileID: 0}
+  telemetryReceiver: {fileID: 0}
+  telemetryDisplay: {fileID: 0}
+  fontAsset: {fileID: 0}
 --- !u!1 &1499475084
 GameObject:
   m_ObjectHideFlags: 0
