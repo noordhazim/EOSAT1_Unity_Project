@@ -1,0 +1,401 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+
+// Standalone offline replay for the official EOSAT-1 client sample (smo-vr/1).
+// Does not replace Noor's scripts, camera controller, or UI.
+// True ECI position + body-to-ECI quaternion are authoritative.
+[DefaultExecutionOrder(400)]
+[DisallowMultipleComponent]
+public sealed class EOSATUnifiedReplay : MonoBehaviour
+{
+    [Header("Client sample (Assets/Resources/EOSAT_Client_Sample.txt)")]
+    public TextAsset officialSample;
+    public bool startPaused = false;
+    [Range(0.1f, 100f)] public float initialSpeed = 1f;
+    public bool loopPlayback = false;
+
+    [Header("Scene references (assigned automatically by setup)")]
+    public Transform satellite;
+    public Transform earth;
+    public Transform sunVisual;
+    public Light sunDirectionalLight;
+    public float visualEarthRadius = 5f;
+    public Vector3 modelAlignmentEuler = Vector3.zero;
+    public float earthLongitudeCorrection = 0f;
+    public bool rotateEarthFromGmst = true;
+    public bool animateSolarWings = true;
+    public bool updateNoorTelemetryDisplay = true;
+
+    [Header("Smooth replay: continuous interpolation at ALL playback speeds")]
+    [Tooltip("Hermite positions using supplied ECI velocity; Slerp satellite attitude, Earth angle and Sun direction between source frames. No artificial frame snapping at 20x/40x.")]
+    public bool smoothBetweenSampleFrames = true;
+
+    [Header("Sun depiction")]
+    [Min(12f)] public float sunVisualDistance = 35f;
+
+    public bool IsOfficial { get { return isActiveAndEnabled; } }
+    public bool IsLive { get { return false; } }
+    public bool HasFrame { get; private set; }
+    public bool IsConnected { get { return HasFrame; } } // Offline sample loaded, NOT a TCP link.
+    public bool CanControlPlayback { get { return HasFrame && frames.Count > 1; } }
+    public bool IsPaused { get; private set; }
+    public float PlaybackSpeed { get; private set; } = 1f;
+    public double CurrentMET { get; private set; }
+    public double StartMET { get; private set; }
+    public double EndMET { get; private set; }
+    public float PlaybackNormalized { get { return EndMET > StartMET ? (float)((CurrentMET - StartMET) / (EndMET - StartMET)) : 0f; } }
+    public float AltitudeKm { get; private set; }
+    public float VelocityKmS { get; private set; }
+    public float Latitude { get; private set; }
+    public float Longitude { get; private set; }
+    public bool InEclipse { get; private set; }
+    public bool GroundContact { get; private set; }
+    public string GroundStation { get; private set; } = "";
+    public string MissionPhase { get; private set; } = "";
+    public string SpacecraftMode { get; private set; } = "";
+    public string AocsMode { get; private set; } = "";
+    public string SimTimestamp { get; private set; } = "";
+    public string AntennaState { get; private set; } = "UNKNOWN";
+    public string WingPyState { get; private set; } = "UNKNOWN";
+    public string WingMyState { get; private set; } = "UNKNOWN";
+    public float WingPyFraction { get; private set; }
+    public float WingMyFraction { get; private set; }
+    public float BatteryPercent { get; private set; }
+    public bool HasBatteryPercent { get; private set; }
+    public float GeneratedWatts { get; private set; }
+    public bool HasPowerData { get; private set; }
+    public Vector3 SunDirection { get; private set; }
+    public Vector3 SpacecraftPosition { get { return satellite != null ? satellite.position : Vector3.zero; } }
+    public string StatusMessage { get; private set; } = "Not started";
+
+    [Serializable] private sealed class State
+    {
+        public string type, schema, sim_time;
+        public int seq;
+        public float met_s;
+        public Orbit orbit;
+        public Attitude attitude;
+        public Sun sun;
+        public Earth earth;
+        public Deploy deploy;
+        public Mission mission;
+        public Power power;
+    }
+    [Serializable] private sealed class Orbit
+    {
+        public float[] pos_eci_km, vel_eci_km_s;
+        public float lat_deg, lon_deg, alt_km;
+    }
+    [Serializable] private sealed class Attitude
+    {
+        public float[] q_body_to_eci;
+        public string aocs_mode, pointing;
+    }
+    [Serializable] private sealed class Sun
+    {
+        public float[] dir_eci;
+        public bool in_eclipse;
+        public float sun_fraction;
+    }
+    [Serializable] private sealed class Earth
+    {
+        public float gmst_deg, radius_km;
+    }
+    [Serializable] private sealed class Deploy
+    {
+        public Wing wing_py, wing_my;
+        public Antenna antenna;
+    }
+    [Serializable] private sealed class Wing { public string state; public float fraction; }
+    [Serializable] private sealed class Antenna { public string state, sensor; }
+    [Serializable] private sealed class Mission { public string sc_mode, phase, ground_station; public bool in_contact; }
+    [Serializable] private sealed class Power { public float generated_w, bus_voltage_v; public Battery battery; }
+    [Serializable] private sealed class Battery { public float soc_pct; }
+
+    private readonly List<State> frames = new List<State>(1150);
+    private Quaternion originalEarthRotation;
+    private bool originalEarthRotationStored;
+    private MonoBehaviour telemetryDisplay;
+    private MonoBehaviour wingController;
+    private Transform leftHinge, rightHinge;
+    private float leftStowed, rightStowed, leftDeployed, rightDeployed;
+    private string wingAxis = "Y";
+    private int previousIndex = -1;
+
+    private void Awake()
+    {
+        PlaybackSpeed = Mathf.Clamp(initialSpeed, .1f, 100f);
+        IsPaused = startPaused;
+        if (earth != null)
+        {
+            originalEarthRotation = earth.rotation;
+            originalEarthRotationStored = true;
+        }
+    }
+
+    private void Start()
+    {
+        if (officialSample == null) officialSample = Resources.Load<TextAsset>("EOSAT_Client_Sample");
+        if (satellite == null) satellite = FindNamed("EOSAT1_Satellite");
+        if (earth == null) earth = FindNamed("Earth");
+        if (sunVisual == null) sunVisual = FindNamed("Sun");
+        if (sunDirectionalLight == null)
+        {
+            foreach (Light item in FindObjectsByType<Light>(FindObjectsSortMode.None))
+                if (item.type == LightType.Directional) { sunDirectionalLight = item; break; }
+        }
+        if (earth != null && !originalEarthRotationStored)
+        {
+            originalEarthRotation = earth.rotation;
+            originalEarthRotationStored = true;
+        }
+        BindNoorComponents();
+        if (officialSample == null)
+        {
+            StatusMessage = "Missing Assets/Resources/EOSAT_Client_Sample.txt";
+            Debug.LogError("EOSAT unified orbit: " + StatusMessage);
+            return;
+        }
+        LoadFrames();
+        if (frames.Count < 2)
+        {
+            StatusMessage = "No usable smo-vr/1 frames in sample";
+            Debug.LogError("EOSAT unified orbit: " + StatusMessage);
+            return;
+        }
+        StartMET = frames[0].met_s;
+        EndMET = frames[frames.Count - 1].met_s;
+        CurrentMET = StartMET;
+        HasFrame = true;
+        StatusMessage = "Official sample replay: " + frames.Count + " frames";
+        ApplyTime();
+        Debug.Log("EOSAT unified orbit: " + StatusMessage + ", MET " + StartMET + " to " + EndMET +
+            ". Noor's camera/side-panel scripts remain installed.");
+    }
+
+    private void LoadFrames()
+    {
+        frames.Clear();
+        using (StringReader reader = new StringReader(officialSample.text))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line) || line.IndexOf("\"type\"", StringComparison.Ordinal) < 0) continue;
+                try
+                {
+                    State row = JsonUtility.FromJson<State>(line);
+                    if (Valid(row)) frames.Add(row);
+                }
+                catch (Exception) { /* Skip client hello or incomplete/corrupt rows. */ }
+            }
+        }
+        frames.Sort((a, b) => a.met_s.CompareTo(b.met_s));
+    }
+
+    private static bool Valid(State s)
+    {
+        if (s == null || s.type != "state" || s.orbit == null || s.attitude == null ||
+            s.earth == null || s.sun == null || s.deploy == null) return false;
+        return Has3(s.orbit.pos_eci_km) && Has3(s.orbit.vel_eci_km_s) &&
+               s.attitude.q_body_to_eci != null && s.attitude.q_body_to_eci.Length >= 4 &&
+               Has3(s.sun.dir_eci) && s.earth.radius_km > 0f &&
+               !float.IsNaN(s.met_s) && !float.IsInfinity(s.met_s);
+    }
+    private static bool Has3(float[] a) { return a != null && a.Length >= 3; }
+    private static Vector3 Eci(float[] v) { return Has3(v) ? new Vector3(v[0], v[2], v[1]) : Vector3.zero; }
+    private static Quaternion AttitudeUnity(float[] q)
+    {
+        if (q == null || q.Length < 4) return Quaternion.identity;
+        return new Quaternion(-q[0], -q[2], -q[1], q[3]).normalized;
+    }
+    private static Transform FindNamed(string name)
+    {
+        GameObject obj = GameObject.Find(name);
+        return obj != null ? obj.transform : null;
+    }
+
+    private void Update()
+    {
+        if (!HasFrame) return;
+        if (!IsPaused)
+        {
+            CurrentMET += Time.unscaledDeltaTime * PlaybackSpeed;
+            if (CurrentMET >= EndMET)
+            {
+                CurrentMET = loopPlayback ? StartMET : EndMET;
+                if (!loopPlayback) IsPaused = true;
+            }
+        }
+        ApplyTime();
+    }
+
+    private void ApplyTime()
+    {
+        int lo = 0, hi = frames.Count - 1;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo + 1) / 2;
+            if (frames[mid].met_s <= CurrentMET) lo = mid;
+            else hi = mid - 1;
+        }
+        State a = frames[lo];
+        State b = frames[Mathf.Min(lo + 1, frames.Count - 1)];
+        float seconds = Mathf.Max(.0001f, b.met_s - a.met_s);
+        float t = Mathf.Clamp01((float)((CurrentMET - a.met_s) / seconds));
+        // Previous version forced t=0 above 10x, making the satellite visibly jump
+        // every 5 simulation seconds. Keep interpolating at 20x and 40x as requested.
+        // If diagnostic comparisons require discrete original samples, this option
+        // may be disabled in the Inspector without changing telemetry timestamps.
+        if (!smoothBetweenSampleFrames) t = 0f;
+        State d = t < .5f ? a : b;
+        float radiusKm = Mathf.Max(1f, Mathf.Lerp(a.earth.radius_km, b.earth.radius_km, t));
+        float scale = visualEarthRadius / radiusKm;
+        Vector3 p0 = Eci(a.orbit.pos_eci_km) * scale;
+        Vector3 p1 = Eci(b.orbit.pos_eci_km) * scale;
+        Vector3 velocity0 = Eci(a.orbit.vel_eci_km_s) * scale;
+        Vector3 velocity1 = Eci(b.orbit.vel_eci_km_s) * scale;
+        Vector3 p = lo == frames.Count - 1 || !smoothBetweenSampleFrames
+            ? p0 : Hermite(p0, velocity0, p1, velocity1, seconds, t);
+        Quaternion q = Quaternion.Slerp(AttitudeUnity(a.attitude.q_body_to_eci),
+            AttitudeUnity(b.attitude.q_body_to_eci), t) * Quaternion.Euler(modelAlignmentEuler);
+        if (satellite != null)
+        {
+            Vector3 earthOrigin = earth != null ? earth.position : Vector3.zero;
+            satellite.SetPositionAndRotation(earthOrigin + p, q);
+        }
+        if (earth != null && rotateEarthFromGmst && originalEarthRotationStored)
+        {
+            // The Earth also must NOT jump in 5-second increments.
+            float gmst = Mathf.LerpAngle(a.earth.gmst_deg, b.earth.gmst_deg, t);
+            earth.rotation = Quaternion.AngleAxis(gmst + earthLongitudeCorrection,
+                Vector3.up) * originalEarthRotation;
+        }
+        // Smooth the Sun direction so its 3D model and light do not pop between samples.
+        Vector3 sun0 = Eci(a.sun.dir_eci);
+        Vector3 sun1 = Eci(b.sun.dir_eci);
+        SunDirection = sun0.sqrMagnitude > .00001f && sun1.sqrMagnitude > .00001f
+            ? Vector3.Slerp(sun0.normalized, sun1.normalized, t).normalized
+            : (sun0.sqrMagnitude > .00001f ? sun0.normalized : sun1.normalized);
+        if (sunVisual != null && satellite != null && SunDirection.sqrMagnitude > .5f)
+            sunVisual.position = satellite.position + SunDirection * sunVisualDistance;
+        if (sunDirectionalLight != null && SunDirection.sqrMagnitude > .5f)
+            sunDirectionalLight.transform.rotation = Quaternion.LookRotation(-SunDirection, Vector3.up);
+        // Do not dim the global Sun merely because THIS spacecraft is in eclipse.
+
+        AltitudeKm = Mathf.Lerp(a.orbit.alt_km, b.orbit.alt_km, t);
+        VelocityKmS = Vector3.Lerp(Eci(a.orbit.vel_eci_km_s), Eci(b.orbit.vel_eci_km_s), t).magnitude;
+        Latitude = Mathf.Lerp(a.orbit.lat_deg, b.orbit.lat_deg, t);
+        Longitude = Mathf.LerpAngle(a.orbit.lon_deg, b.orbit.lon_deg, t);
+        InEclipse = d.sun.in_eclipse;
+        GroundContact = d.mission != null && d.mission.in_contact;
+        GroundStation = d.mission != null ? (d.mission.ground_station ?? "") : "";
+        MissionPhase = d.mission != null ? (d.mission.phase ?? "") : "";
+        SpacecraftMode = d.mission != null ? (d.mission.sc_mode ?? "") : "";
+        AocsMode = d.attitude != null ? (d.attitude.aocs_mode ?? "") : "";
+        SimTimestamp = d.sim_time ?? "";
+        AntennaState = d.deploy.antenna != null ? (d.deploy.antenna.state ?? "UNKNOWN") : "UNKNOWN";
+        WingPyFraction = Fraction(a.deploy.wing_py, b.deploy.wing_py, t);
+        WingMyFraction = Fraction(a.deploy.wing_my, b.deploy.wing_my, t);
+        WingPyState = d.deploy.wing_py != null ? (d.deploy.wing_py.state ?? "UNKNOWN") : "UNKNOWN";
+        WingMyState = d.deploy.wing_my != null ? (d.deploy.wing_my.state ?? "UNKNOWN") : "UNKNOWN";
+        HasPowerData = d.power != null;
+        HasBatteryPercent = HasPowerData && d.power.battery != null;
+        if (HasPowerData) GeneratedWatts = d.power.generated_w;
+        if (HasBatteryPercent) BatteryPercent = d.power.battery.soc_pct;
+        if (animateSolarWings) SetWingHinges(WingPyFraction, WingMyFraction);
+        if (updateNoorTelemetryDisplay && previousIndex != lo) UpdateNoorDisplay();
+        previousIndex = lo;
+    }
+
+    private static float Fraction(Wing a, Wing b, float t)
+    {
+        return Mathf.Lerp(a != null ? a.fraction : 0f, b != null ? b.fraction : 0f, t);
+    }
+    private static Vector3 Hermite(Vector3 p0, Vector3 v0, Vector3 p1, Vector3 v1, float seconds, float t)
+    {
+        float t2 = t * t, t3 = t2 * t;
+        return (2f * t3 - 3f * t2 + 1f) * p0 + (t3 - 2f * t2 + t) * seconds * v0 +
+               (-2f * t3 + 3f * t2) * p1 + (t3 - t2) * seconds * v1;
+    }
+
+    private void BindNoorComponents()
+    {
+        foreach (MonoBehaviour mb in FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (mb == null) continue;
+            string name = mb.GetType().Name;
+            if (name == "TelemetryDisplay") telemetryDisplay = mb;
+            if (name == "SolarPanelController") wingController = mb;
+        }
+        if (wingController == null) return;
+        leftHinge = Member<Transform>(wingController, "leftHinge");
+        rightHinge = Member<Transform>(wingController, "rightHinge");
+        leftStowed = MemberFloat(wingController, "leftStowedAngle");
+        rightStowed = MemberFloat(wingController, "rightStowedAngle");
+        leftDeployed = MemberFloat(wingController, "leftDeployedAngle");
+        rightDeployed = MemberFloat(wingController, "rightDeployedAngle");
+        object axis = MemberValue(wingController, "rotationAxis");
+        if (axis != null) wingAxis = axis.ToString();
+    }
+    private static object MemberValue(MonoBehaviour component, string key)
+    {
+        if (component == null) return null;
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        Type type = component.GetType();
+        FieldInfo field = type.GetField(key, flags);
+        if (field != null) return field.GetValue(component);
+        PropertyInfo property = type.GetProperty(key, flags);
+        return property != null ? property.GetValue(component, null) : null;
+    }
+    private static T Member<T>(MonoBehaviour c, string key) where T : class { return MemberValue(c, key) as T; }
+    private static float MemberFloat(MonoBehaviour c, string key)
+    {
+        object raw = MemberValue(c, key);
+        try { return raw != null ? Convert.ToSingle(raw) : 0f; }
+        catch { return 0f; }
+    }
+    private void UpdateNoorDisplay()
+    {
+        if (telemetryDisplay == null) return;
+        MethodInfo method = telemetryDisplay.GetType().GetMethod("SetTelemetry", BindingFlags.Public | BindingFlags.Instance,
+            null, new Type[] { typeof(float), typeof(float), typeof(bool) }, null);
+        if (method == null) return;
+        try { method.Invoke(telemetryDisplay, new object[] { AltitudeKm, VelocityKmS, InEclipse }); }
+        catch (Exception) { /* Some Noor versions use a different telemetry display API. */ }
+    }
+    private void SetWingHinges(float plusY, float minusY)
+    {
+        if (leftHinge == null || rightHinge == null) return;
+        ApplyWing(leftHinge, Mathf.LerpAngle(leftStowed, leftDeployed, plusY));
+        ApplyWing(rightHinge, Mathf.LerpAngle(rightStowed, rightDeployed, minusY));
+    }
+    private void ApplyWing(Transform hinge, float angle)
+    {
+        Vector3 e = hinge.localEulerAngles;
+        if (wingAxis == "X") e.x = angle;
+        else if (wingAxis == "Z") e.z = angle;
+        else e.y = angle;
+        hinge.localEulerAngles = e;
+    }
+
+    public void TogglePause() { if (CanControlPlayback) IsPaused = !IsPaused; }
+    public void SetPaused(bool paused) { if (CanControlPlayback) IsPaused = paused; }
+    public void SetPlaybackSpeed(float speed) { if (CanControlPlayback) PlaybackSpeed = Mathf.Clamp(speed, .1f, 100f); }
+    public void SeekNormalized(float fraction)
+    {
+        if (!CanControlPlayback) return;
+        CurrentMET = StartMET + Mathf.Clamp01(fraction) * (EndMET - StartMET);
+        ApplyTime();
+    }
+    public void RestartPlayback()
+    {
+        if (!CanControlPlayback) return;
+        CurrentMET = StartMET;
+        IsPaused = false;
+        ApplyTime();
+    }
+}

@@ -33,7 +33,7 @@ Material:
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _DayMap:
-        m_Texture: {fileID: 2800000, guid: d3aa555d1b81d4c0aab871bb17a5537a, type: 3}
+        m_Texture: {fileID: 2800000, guid: 27945f53c05cd324d8557004a58d18c8, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _DetailAlbedoMap:

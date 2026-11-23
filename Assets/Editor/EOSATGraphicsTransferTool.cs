@@ -4,8 +4,11 @@
 #if UNITY_EDITOR
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -143,11 +146,14 @@ public static class EOSATGraphicsTransferTool
         }
         Scene scene = SceneManager.GetActiveScene();
         GameObject sourceAsset = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
+        // Do NOT block the graphics import on a broken ScriptableObject reference.
+        // The source package's environment Prefab is independent of the lighting asset.
         EOSATGraphicsSnapshot settings = AssetDatabase.LoadAssetAtPath<EOSATGraphicsSnapshot>(ProfilePath);
-        if (sourceAsset == null || settings == null)
+        if (sourceAsset == null)
         {
-            EditorUtility.DisplayDialog("Graphics package missing", 
-                "Import EOSAT1_Graphics_From_Main.unitypackage into this branch before using Apply.", "OK");
+            EditorUtility.DisplayDialog("Graphics Prefab missing",
+                "Cannot load " + PrefabPath + ". The main environment Prefab must exist.\n" +
+                "No scene objects were changed.", "OK");
             return;
         }
         if (!EditorUtility.DisplayDialog("Apply graphics ONLY", 
@@ -181,6 +187,38 @@ public static class EOSATGraphicsTransferTool
                     updated++;
                 }
             }
+            // Lighting restoration is best-effort. The imported EnvironmentLighting.asset
+            // may have a missing/mismatched m_Script reference after switching Git branches.
+            // In that case, read the saved YAML values directly; if unavailable, at least
+            // restore the imported Milky Way skybox material.
+            string lightingStatus = RestoreLightingWithoutBlocking(settings);
+            EditorSceneManager.MarkSceneDirty(scene);
+            SceneView.RepaintAll();
+            Debug.Log("EOSAT Graphics Transfer: updated " + updated + ", added " + added +
+                ". Lighting: " + lightingStatus + ". Noor's cameras/UI/telemetry left intact.");
+            EditorUtility.DisplayDialog("Graphics applied", 
+                "Updated existing visual objects: " + updated + "\nAdded missing visual objects: " + added + "\n\n" +
+                "Your top and playback bars and Noor's UI/camera scripts were not replaced.\n\n" +
+                "Lighting: " + lightingStatus + "\n\n" +
+                "Inspect Game view and save Ctrl+S. Check Sun/Moon placement with telemetry.", "OK");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogException(ex);
+            EditorUtility.DisplayDialog("Apply problem", ex.Message, "OK");
+        }
+        finally
+        {
+            if (temporaryInstance != null) UnityEngine.Object.DestroyImmediate(temporaryInstance);
+        }
+    }
+
+    // Import an environment even if the cross-branch lighting ScriptableObject is broken.
+    // Never modifies the imported lighting asset, scene cameras, Noor's UI, or telemetry code.
+    private static string RestoreLightingWithoutBlocking(EOSATGraphicsSnapshot settings)
+    {
+        if (settings != null)
+        {
             RenderSettings.skybox = settings.skybox;
             RenderSettings.ambientMode = settings.ambientMode;
             RenderSettings.ambientLight = settings.ambientLight;
@@ -195,23 +233,237 @@ public static class EOSATGraphicsTransferTool
             RenderSettings.fogStartDistance = settings.fogStartDistance;
             RenderSettings.fogEndDistance = settings.fogEndDistance;
             RenderSettings.reflectionIntensity = settings.reflectionIntensity;
-            EditorSceneManager.MarkSceneDirty(scene);
-            SceneView.RepaintAll();
-            Debug.Log("EOSAT Graphics Transfer: updated " + updated + ", added " + added + ". Noor's cameras/UI/telemetry left intact.");
-            EditorUtility.DisplayDialog("Graphics applied", 
-                "Updated existing visual objects: " + updated + "\nAdded missing visual objects: " + added + "\n\n" +
-                "Your top and playback bars and Noor's UI/camera scripts were not replaced.\n\n" +
-                "Inspect the Game view, then Ctrl+S. Check the Sun and Moon placement against the simulator before considering the integration finished.", "OK");
+            return "restored from the lighting asset";
+        }
+
+        int restoredFields = 0;
+        try
+        {
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            string physical = Path.Combine(projectRoot, ProfilePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(physical))
+            {
+                string yaml = File.ReadAllText(physical);
+                string materialRef = YamlValue(yaml, "skybox");
+                Match guidMatch = Regex.Match(materialRef, @"guid\s*:\s*([0-9a-fA-F]{32})");
+                if (guidMatch.Success)
+                {
+                    string path = AssetDatabase.GUIDToAssetPath(guidMatch.Groups[1].Value);
+                    Material importedSkybox = AssetDatabase.LoadAssetAtPath<Material>(path);
+                    if (importedSkybox != null) { RenderSettings.skybox = importedSkybox; restoredFields++; }
+                }
+                int enumValue;
+                float scalar;
+                bool flag;
+                Color color;
+                if (TryYamlInt(yaml, "ambientMode", out enumValue))
+                    { RenderSettings.ambientMode = (AmbientMode)enumValue; restoredFields++; }
+                if (TryYamlColor(yaml, "ambientLight", out color))
+                    { RenderSettings.ambientLight = color; restoredFields++; }
+                if (TryYamlColor(yaml, "ambientSkyColor", out color))
+                    { RenderSettings.ambientSkyColor = color; restoredFields++; }
+                if (TryYamlColor(yaml, "ambientEquatorColor", out color))
+                    { RenderSettings.ambientEquatorColor = color; restoredFields++; }
+                if (TryYamlColor(yaml, "ambientGroundColor", out color))
+                    { RenderSettings.ambientGroundColor = color; restoredFields++; }
+                if (TryYamlFloat(yaml, "ambientIntensity", out scalar))
+                    { RenderSettings.ambientIntensity = scalar; restoredFields++; }
+                if (TryYamlBool(yaml, "fog", out flag))
+                    { RenderSettings.fog = flag; restoredFields++; }
+                if (TryYamlColor(yaml, "fogColor", out color))
+                    { RenderSettings.fogColor = color; restoredFields++; }
+                if (TryYamlInt(yaml, "fogMode", out enumValue))
+                    { RenderSettings.fogMode = (FogMode)enumValue; restoredFields++; }
+                if (TryYamlFloat(yaml, "fogDensity", out scalar))
+                    { RenderSettings.fogDensity = scalar; restoredFields++; }
+                if (TryYamlFloat(yaml, "fogStartDistance", out scalar))
+                    { RenderSettings.fogStartDistance = scalar; restoredFields++; }
+                if (TryYamlFloat(yaml, "fogEndDistance", out scalar))
+                    { RenderSettings.fogEndDistance = scalar; restoredFields++; }
+                if (TryYamlFloat(yaml, "reflectionIntensity", out scalar))
+                    { RenderSettings.reflectionIntensity = scalar; restoredFields++; }
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("EOSAT Graphics Transfer: lighting YAML read skipped: " + e.Message);
+        }
+        if (RenderSettings.skybox == null || restoredFields == 0)
+        {
+            Material skybox = AssetDatabase.LoadAssetAtPath<Material>("Assets/MilkyWay/Material/MilkyWay.mat");
+            if (skybox != null)
+            {
+                RenderSettings.skybox = skybox;
+                restoredFields++;
+            }
+        }
+        if (restoredFields > 0)
+        {
+            Debug.LogWarning("EOSAT Graphics Transfer: lighting asset's ScriptableObject is not loadable; " +
+                "recovered " + restoredFields + " render settings from exported YAML/skybox. " +
+                "The Earth/Sun/Moon visuals were imported separately.");
+            return "recovered " + restoredFields + " settings from YAML / skybox";
+        }
+        Debug.LogWarning("EOSAT Graphics Transfer: the lighting snapshot was unreadable; " +
+            "applied all visual objects, leaving existing scene lighting unchanged.");
+        return "not available; existing lighting kept";
+    }
+
+    private static string YamlValue(string yaml, string name)
+    {
+        Match match = Regex.Match(yaml, @"(?m)^\s*" + Regex.Escape(name) + @"\s*:\s*(.*)$");
+        return match.Success ? match.Groups[1].Value.Trim() : "";
+    }
+
+    private static bool TryYamlFloat(string yaml, string key, out float output)
+    {
+        return float.TryParse(YamlValue(yaml, key), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out output);
+    }
+
+    private static bool TryYamlInt(string yaml, string key, out int output)
+    {
+        return int.TryParse(YamlValue(yaml, key), NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out output);
+    }
+
+    private static bool TryYamlBool(string yaml, string key, out bool output)
+    {
+        string value = YamlValue(yaml, key).ToLowerInvariant();
+        if (value == "1" || value == "true") { output = true; return true; }
+        if (value == "0" || value == "false") { output = false; return true; }
+        output = false;
+        return false;
+    }
+
+    private static bool TryYamlColor(string yaml, string key, out Color output)
+    {
+        output = Color.white;
+        string raw = YamlValue(yaml, key);
+        float r, g, b, a;
+        if (!TryColorComponent(raw, "r", out r) ||
+            !TryColorComponent(raw, "g", out g) ||
+            !TryColorComponent(raw, "b", out b)) return false;
+        if (!TryColorComponent(raw, "a", out a)) a = 1f;
+        output = new Color(r, g, b, a);
+        return true;
+    }
+
+    private static bool TryColorComponent(string value, string key, out float output)
+    {
+        Match m = Regex.Match(value, @"(?:\{|,|\s)\s*" + key +
+            @"\s*:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)");
+        return float.TryParse(m.Success ? m.Groups[1].Value : "",
+            NumberStyles.Float, CultureInfo.InvariantCulture, out output);
+    }
+
+    // A graphics package imported from another Git branch may contain a ScriptableObject
+    // whose m_Script GUID refers to the exporting branch's editor script .meta GUID.
+    // The asset EXISTS on disk but LoadAssetAtPath<EOSATGraphicsSnapshot> returns null.
+    // Repair only that reference, with a timestamped backup outside Assets.
+    // No UI, camera, telemetry, scene, or renderer is edited by this repair.
+    [MenuItem("Tools/EOSAT-1/Graphics Transfer/3 - Diagnose imported graphics")]
+    private static void DiagnoseImportedGraphics()
+    {
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
+        var light = AssetDatabase.LoadAssetAtPath<EOSATGraphicsSnapshot>(ProfilePath);
+        string sourceScriptGuid = ReadLightingScriptGuid();
+        string localScriptGuid = AssetDatabase.AssetPathToGUID("Assets/Editor/EOSATGraphicsTransferTool.cs");
+        string details = "Graphics Prefab: " + (prefab == null ? "NOT LOADABLE" : "OK") + "\n" +
+                         "Lighting Snapshot: " + (light == null ? "NOT LOADABLE" : "OK") + "\n" +
+                         "Imported lighting script GUID: " + (sourceScriptGuid ?? "not found") + "\n" +
+                         "Current editor script GUID: " + localScriptGuid + "\n\n" +
+                         "An imported lighting asset may have an invalid Unity script reference. " +
+                         "The Apply command now imports visuals regardless, restoring lighting " +
+                         "from the YAML or imported Milky Way skybox where possible.";
+        Debug.Log("EOSAT Graphics Transfer diagnosis\n" + details);
+        EditorUtility.DisplayDialog("Graphics transfer diagnosis", details, "OK");
+    }
+
+    private static EOSATGraphicsSnapshot LoadLightingProfileWithRepair()
+    {
+        var snapshot = AssetDatabase.LoadAssetAtPath<EOSATGraphicsSnapshot>(ProfilePath);
+        if (snapshot != null) return snapshot;
+
+        string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+        string physical = Path.Combine(projectRoot, ProfilePath.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(physical))
+        {
+            Debug.LogWarning("EOSAT Graphics Transfer: Lighting asset not present at " + ProfilePath);
+            return null;
+        }
+
+        string localScriptPath = "Assets/Editor/EOSATGraphicsTransferTool.cs";
+        string localGuid = AssetDatabase.AssetPathToGUID(localScriptPath);
+        string yaml = File.ReadAllText(physical);
+        Match link = Regex.Match(yaml,
+            @"(?m)^(\s*m_Script\s*:\s*\{\s*fileID\s*:\s*11500000\s*,\s*guid\s*:\s*)([0-9a-fA-F]{32})(\s*,\s*type\s*:\s*3\s*\})");
+        if (string.IsNullOrEmpty(localGuid) || !link.Success)
+        {
+            Debug.LogError("EOSAT Graphics Transfer: Lighting asset is present but could not be " +
+                "loaded or repaired. Current editor script GUID: " + localGuid +
+                "; YAML script reference found: " + link.Success +
+                ". See the Inspector for EnvironmentLighting.asset.");
+            return null;
+        }
+        string importedGuid = link.Groups[2].Value;
+        if (string.Equals(importedGuid, localGuid, StringComparison.OrdinalIgnoreCase))
+        {
+            Debug.LogError("EOSAT Graphics Transfer: Lighting asset already references the local " +
+                "script GUID, but Unity cannot load it. Select EnvironmentLighting.asset and inspect " +
+                "for Missing Script or compilation errors. No files were modified.");
+            return null;
+        }
+
+        if (!EditorUtility.DisplayDialog("Repair lighting asset link?",
+            "Both imported files exist. The lighting asset references the graphics exporter's " +
+            "script GUID from your MAIN branch, not this integration branch.\n\n" +
+            "Fix ONLY the ScriptableObject link in EnvironmentLighting.asset? " +
+            "A backup will be written to Downloads before modifying it.",
+            "Repair and continue", "Cancel")) return null;
+
+        try
+        {
+            string backups = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Downloads", "EOSAT_Graphics_Lighting_Backups");
+            Directory.CreateDirectory(backups);
+            string backup = Path.Combine(backups,
+                "EnvironmentLighting_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".asset.bak");
+            File.Copy(physical, backup, false);
+            string fixedYaml = yaml.Substring(0, link.Groups[2].Index) + localGuid +
+                yaml.Substring(link.Groups[2].Index + link.Groups[2].Length);
+            File.WriteAllText(physical, fixedYaml, new UTF8Encoding(false));
+            AssetDatabase.ImportAsset(ProfilePath, ImportAssetOptions.ForceUpdate);
+            snapshot = AssetDatabase.LoadAssetAtPath<EOSATGraphicsSnapshot>(ProfilePath);
+            if (snapshot == null)
+            {
+                Debug.LogError("EOSAT Graphics Transfer: Re-linked lighting script but asset still " +
+                    "cannot load. Backup saved at " + backup +
+                    ". The visual Prefab and other assets were not changed.");
+                return null;
+            }
+            Debug.Log("EOSAT Graphics Transfer: repaired lighting ScriptableObject GUID. Backup: " + backup);
+            return snapshot;
         }
         catch (Exception ex)
         {
             Debug.LogException(ex);
-            EditorUtility.DisplayDialog("Apply problem", ex.Message, "OK");
+            return null;
         }
-        finally
+    }
+
+    private static string ReadLightingScriptGuid()
+    {
+        try
         {
-            if (temporaryInstance != null) UnityEngine.Object.DestroyImmediate(temporaryInstance);
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            string physical = Path.Combine(projectRoot, ProfilePath.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(physical)) return null;
+            Match link = Regex.Match(File.ReadAllText(physical),
+                @"(?m)^\s*m_Script\s*:\s*\{\s*fileID\s*:\s*11500000\s*,\s*guid\s*:\s*([0-9a-fA-F]{32})");
+            return link.Success ? link.Groups[1].Value : null;
         }
+        catch (Exception) { return null; }
     }
 
     private static void EnsureFolder()
