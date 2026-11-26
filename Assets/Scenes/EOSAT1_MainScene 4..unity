@@ -1203,6 +1203,18 @@ MonoBehaviour:
           m_StringArgument: 
           m_BoolArgument: 0
         m_CallState: 2
+      - m_Target: {fileID: 1333517403}
+        m_TargetAssemblyTypeName: SolarPanelController, Assembly-CSharp
+        m_MethodName: DeploySolarPanels
+        m_Mode: 1
+        m_Arguments:
+          m_ObjectArgument: {fileID: 0}
+          m_ObjectArgumentAssemblyTypeName: UnityEngine.Object, UnityEngine
+          m_IntArgument: 0
+          m_FloatArgument: 0
+          m_StringArgument: 
+          m_BoolArgument: 0
+        m_CallState: 2
 --- !u!114 &103495070
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -20551,6 +20563,18 @@ MonoBehaviour:
           m_StringArgument: 
           m_BoolArgument: 0
         m_CallState: 2
+      - m_Target: {fileID: 1333517403}
+        m_TargetAssemblyTypeName: SolarPanelController, Assembly-CSharp
+        m_MethodName: RetractSolarPanels
+        m_Mode: 1
+        m_Arguments:
+          m_ObjectArgument: {fileID: 0}
+          m_ObjectArgumentAssemblyTypeName: UnityEngine.Object, UnityEngine
+          m_IntArgument: 0
+          m_FloatArgument: 0
+          m_StringArgument: 
+          m_BoolArgument: 0
+        m_CallState: 2
 --- !u!114 &1144080208
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -21363,6 +21387,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1333517401}
   - component: {fileID: 1333517402}
+  - component: {fileID: 1333517403}
   m_Layer: 0
   m_Name: EOSAT1_Satellite
   m_TagString: Untagged
@@ -21400,6 +21425,28 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::SatelliteOrbit
   earth: {fileID: 70480994}
   orbitSpeed: 20
+--- !u!114 &1333517403
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1333517400}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8a547726e34f21347b90692beb073fb8, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SolarPanelController
+  buttonText: {fileID: 0}
+  leftHinge: {fileID: 1559142039}
+  rightHinge: {fileID: 1011325771}
+  rotationAxis: 1
+  rotationSpeed: 180
+  leftDeployedAngle: 0
+  leftStowedAngle: -90
+  rightDeployedAngle: 0
+  rightStowedAngle: 270
+  panelsDeployed: 0
 --- !u!1001 &1368084206
 PrefabInstance:
   m_ObjectHideFlags: 0
