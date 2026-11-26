@@ -360,67 +360,56 @@ public class FourViewCameraController : MonoBehaviour
         targetPosition = KeepOutsideSatellite(targetPosition);
         targetPosition = KeepOutsideEarth(targetPosition, radial);
 
-        Vector3 lookDirection = satellite.position - targetPosition;
+        // targetPosition is the desired position of the actual headset camera.
+        // The XR Origin can be offset from that camera by Camera Offset and tracking.
+        Transform viewCamera = xrOrigin.GetComponentInChildren<Camera>()?.transform;
+        Vector3 cameraLocalOffset = viewCamera != null
+            ? xrOrigin.InverseTransformPoint(viewCamera.position)
+            : Vector3.zero;
 
+        Vector3 lookDirection = satellite.position - targetPosition;
         if (lookDirection.sqrMagnitude < 0.0001f)
             return;
 
         viewUp = Vector3.ProjectOnPlane(viewUp, lookDirection);
-
         if (viewUp.sqrMagnitude < 0.0001f)
             viewUp = Vector3.ProjectOnPlane(Vector3.up, lookDirection);
-
         if (viewUp.sqrMagnitude < 0.0001f)
             viewUp = Vector3.ProjectOnPlane(orbitalTangent, lookDirection);
 
-        viewUp.Normalize();
+        Quaternion targetRotation = Quaternion.LookRotation(
+            lookDirection,
+            viewUp.normalized
+        );
 
         float blend = 1f - Mathf.Exp(-smoothSpeed * Time.deltaTime);
-
-        Vector3 smoothedPosition = Vector3.Lerp(
-            xrOrigin.position,
-            targetPosition,
-            blend
-        );
-
-        smoothedPosition = KeepOutsideSatellite(smoothedPosition);
-        smoothedPosition = KeepOutsideEarth(smoothedPosition, radial);
-
-        xrOrigin.position = smoothedPosition;
-
-        if (currentView == View.Free)
-        {
-            // Keep free-view zoom in sync with safety-clamped rig distance.
-            freeDistance = Mathf.Clamp(
-                Vector3.Distance(xrOrigin.position, satellite.position),
-                minFreeDistance,
-                maxFreeDistance
-            );
-        }
-
-        Vector3 finalLookDirection = satellite.position - xrOrigin.position;
-
-        if (finalLookDirection.sqrMagnitude < 0.0001f)
-            return;
-
-        Vector3 finalUp = Vector3.ProjectOnPlane(viewUp, finalLookDirection);
-
-        if (finalUp.sqrMagnitude < 0.0001f)
-            finalUp = Vector3.ProjectOnPlane(Vector3.up, finalLookDirection);
-
-        if (finalUp.sqrMagnitude < 0.0001f)
-            finalUp = Vector3.ProjectOnPlane(orbitalTangent, finalLookDirection);
-
-        Quaternion targetRotation = Quaternion.LookRotation(
-            finalLookDirection,
-            finalUp.normalized
-        );
-
-        xrOrigin.rotation = Quaternion.Slerp(
+        Quaternion smoothedRotation = Quaternion.Slerp(
             xrOrigin.rotation,
             targetRotation,
             blend
         );
+
+        // Move the XR Origin so its tracked camera, not the rig root, reaches
+        // the requested view position. This applies to every preset view.
+        Vector3 targetOriginPosition =
+            targetPosition - smoothedRotation * cameraLocalOffset;
+
+        Vector3 smoothedPosition = Vector3.Lerp(
+            xrOrigin.position,
+            targetOriginPosition,
+            blend
+        );
+
+        xrOrigin.SetPositionAndRotation(smoothedPosition, smoothedRotation);
+
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                Vector3.Distance(targetPosition, satellite.position),
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
     }
 
     private Vector3 GetOutwardViewDirection(

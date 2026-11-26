@@ -2163,7 +2163,7 @@ Camera:
     height: 1
   near clip plane: 0.3
   far clip plane: 1000
-  field of view: 30
+  field of view: 45
   orthographic: 0
   orthographic size: 5
   m_Depth: 0
@@ -5596,7 +5596,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::OrbitFollowCamera
   satellite: {fileID: 1333517401}
   earth: {fileID: 70480994}
-  distance: 1.5
+  distance: 3
   height: 0.6
   trailingDistance: 0.8
   smoothSpeed: 5
@@ -5620,10 +5620,10 @@ MonoBehaviour:
   telemetryReceiver: {fileID: 1493564069}
   xrOrigin: {fileID: 709780960}
   viewLabel: {fileID: 0}
-  earthViewDistance: 1.5
+  earthViewDistance: 3
   earthViewHeight: 0.6
   trailingDistance: 0.8
-  spacecraftViewDistance: 0.4
+  spacecraftViewDistance: 1.2
   spacecraftClearance: 0.35
   earthRadiusFallback: 5
   earthClearance: 0.1
@@ -13463,7 +13463,7 @@ MonoBehaviour:
   m_OriginBaseGameObject: {fileID: 709780957}
   m_CameraFloorOffsetObject: {fileID: 572725132}
   m_RequestedTrackingOriginMode: 0
-  m_CameraYOffset: 1.1176
+  m_CameraYOffset: 0.3
 --- !u!4 &709780960
 Transform:
   m_ObjectHideFlags: 0
@@ -13473,7 +13473,7 @@ Transform:
   m_GameObject: {fileID: 709780957}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalPosition: {x: 0, y: 0, z: -10}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -21393,7 +21393,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1333517400}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 432b62b409322a04e8c64ed3813f3358, type: 3}
   m_Name: 
@@ -21914,7 +21914,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c77ba63d78f8049b48f135b462d5325e, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CameraSwitcher
-  satelliteCamera: {fileID: 330585545}
+  satelliteCamera: {fileID: 1959996695}
   earthCamera: {fileID: 169304573}
   fourViewCameraController: {fileID: 330585549}
 --- !u!4 &1404618007
@@ -31772,7 +31772,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!224 &2125726575
 RectTransform:
   m_ObjectHideFlags: 0
