@@ -176,6 +176,11 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             if (Read(source, "AltitudeKm", out float measuredAlt)) { alt = measuredAlt; haveAlt = true; }
             if (Read(source, "VelocityKmS", out float measuredVel)) { vel = measuredVel; haveVel = true; }
             if (Read(source, "InEclipse", out bool measuredEclipse)) eclipsed = measuredEclipse;
+            // Offline sample rows arrive every 5 mission seconds. Between rows,
+            // determine whether the EARTH actually blocks the ray toward the SUN.
+            // Do not override the authoritative live simulator telemetry.
+            if (!live && hasFrame && TryVisualEclipse(source, out bool shadowed))
+                eclipsed = shadowed;
         }
         altitudeLabel.text = hasFrame && haveAlt ? "ALT  " + alt.ToString("F1") + " km" : "ALT  -- km";
         velocityLabel.text = hasFrame && haveVel ? "VEL  " + vel.ToString("F2") + " km/s" : "VEL  -- km/s";
@@ -207,6 +212,44 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         seekSlider.interactable = seekAvailable;
         if (Read(source, "PlaybackNormalized", out float fraction))
             seekSlider.SetValueWithoutNotify(Mathf.Clamp01(fraction));
+    }
+
+    // This refines only the HUD display at the eclipse edge. It never edits the
+    // simulator state or the replay's InEclipse field. Approximation: point Sun,
+    // spherical Earth (umbra). Used only when the current source is an offline sample.
+    private static bool TryVisualEclipse(MonoBehaviour source, out bool shadowed)
+    {
+        shadowed = false;
+        if (source == null) return false;
+        if (!Read(source, "SunDirection", out Vector3 sun) || sun.sqrMagnitude < .25f)
+            return false;
+        if (!Read(source, "satellite", out Transform satellite) || satellite == null ||
+            !Read(source, "earth", out Transform earth) || earth == null)
+            return false;
+        Vector3 radial = satellite.position - earth.position;
+        if (radial.sqrMagnitude < .0001f) return false;
+        float radius = 0f;
+        MeshFilter mesh = earth.GetComponent<MeshFilter>();
+        if (mesh != null && mesh.sharedMesh != null)
+        {
+            Vector3 ext = mesh.sharedMesh.bounds.extents;
+            Vector3 scale = earth.lossyScale;
+            radius = Mathf.Max(Mathf.Abs(ext.x * scale.x),
+                Mathf.Abs(ext.y * scale.y), Mathf.Abs(ext.z * scale.z));
+        }
+        if (radius <= 0f)
+        {
+            Renderer renderer = earth.GetComponent<Renderer>();
+            if (renderer == null) return false;
+            Vector3 ext = renderer.bounds.extents;
+            radius = Mathf.Max(ext.x, ext.y, ext.z);
+        }
+        sun.Normalize();
+        float radialTowardSun = Vector3.Dot(radial, sun);
+        float distanceSquaredFromAxis =
+            Mathf.Max(0f, radial.sqrMagnitude - radialTowardSun * radialTowardSun);
+        shadowed = radialTowardSun < 0f && distanceSquaredFromAxis < radius * radius;
+        return true;
     }
 
     private static bool HasMethod(MonoBehaviour component, string name, params Type[] args)
