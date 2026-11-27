@@ -27,18 +27,25 @@ public class SolarPanelController : MonoBehaviour
     [Header("State")]
     public bool panelsDeployed;
 
+    [Header("Automatic Control")]
+    [SerializeField] private bool automaticEclipseControl = true;
+
     private float leftProgress;
     private float rightProgress;
     private bool hingesValid;
+    private bool hasEclipseState;
+    private bool lastEclipseState;
 
     private void Awake()
     {
         hingesValid = leftHinge != null && rightHinge != null;
+
         if (!hingesValid)
         {
             Debug.LogError(
                 $"{name}: Assign both Left Hinge and Right Hinge in the SolarPanelController Inspector. " +
-                "Deployment will not be reported as complete until both are assigned.", this);
+                "Deployment will not be reported as complete until both are assigned.",
+                this);
         }
     }
 
@@ -46,6 +53,7 @@ public class SolarPanelController : MonoBehaviour
     {
         leftProgress = panelsDeployed ? 1f : 0f;
         rightProgress = panelsDeployed ? 1f : 0f;
+
         SnapToCurrentState();
         UpdateButton();
     }
@@ -54,46 +62,91 @@ public class SolarPanelController : MonoBehaviour
     {
         if (leftHinge != null)
         {
-            float leftTarget = panelsDeployed ? leftDeployedAngle : leftStowedAngle;
+            float leftTarget = panelsDeployed
+                ? leftDeployedAngle
+                : leftStowedAngle;
+
             RotateToAngle(leftHinge, leftTarget);
-            UpdateProgress(ref leftProgress, leftHinge, leftStowedAngle, leftDeployedAngle);
+            UpdateProgress(
+                ref leftProgress,
+                leftHinge,
+                leftStowedAngle,
+                leftDeployedAngle);
         }
 
         if (rightHinge != null)
         {
-            float rightTarget = panelsDeployed ? rightDeployedAngle : rightStowedAngle;
+            float rightTarget = panelsDeployed
+                ? rightDeployedAngle
+                : rightStowedAngle;
+
             RotateToAngle(rightHinge, rightTarget);
-            UpdateProgress(ref rightProgress, rightHinge, rightStowedAngle, rightDeployedAngle);
+            UpdateProgress(
+                ref rightProgress,
+                rightHinge,
+                rightStowedAngle,
+                rightDeployedAngle);
         }
 
         UpdateButton();
     }
 
-    // Keep this method for existing Button OnClick hookups.
+    public void SetEclipseState(bool inEclipse)
+    {
+        if (!automaticEclipseControl)
+            return;
+
+        if (hasEclipseState && lastEclipseState == inEclipse)
+            return;
+
+        hasEclipseState = true;
+        lastEclipseState = inEclipse;
+
+        // Your observed telemetry signal is reversed:
+        // true should deploy; false should retract.
+        SetDeployed(!inEclipse);
+    }
+
+    // Each button switches to manual control, then sets the panels.
     public void ToggleSolarPanels()
     {
+        EnterManualControl();
         SetDeployed(!panelsDeployed);
     }
 
-    // Use these explicit methods for Deploy and Retract buttons.
     public void DeploySolarPanels()
     {
+        EnterManualControl();
         SetDeployed(true);
     }
 
     public void RetractSolarPanels()
     {
+        EnterManualControl();
         SetDeployed(false);
+    }
+
+    private void EnterManualControl()
+    {
+        automaticEclipseControl = false;
+        Debug.Log($"{name}: manual solar panel control enabled.", this);
     }
 
     public void SetDeployed(bool deployed)
     {
         panelsDeployed = deployed;
         UpdateButton();
-        Debug.Log($"{name}: solar panels {(deployed ? "DEPLOYING" : "RETRACTING")}", this);
+
+        Debug.Log(
+            $"{name}: solar panels {(deployed ? "DEPLOYING" : "RETRACTING")}",
+            this);
     }
 
-    private void UpdateProgress(ref float progress, Transform hinge, float stowedAngle, float deployedAngle)
+    private void UpdateProgress(
+        ref float progress,
+        Transform hinge,
+        float stowedAngle,
+        float deployedAngle)
     {
         if (hinge == null)
         {
@@ -101,7 +154,9 @@ public class SolarPanelController : MonoBehaviour
             return;
         }
 
-        float travel = Mathf.Abs(Mathf.DeltaAngle(stowedAngle, deployedAngle));
+        float travel = Mathf.Abs(
+            Mathf.DeltaAngle(stowedAngle, deployedAngle));
+
         if (travel < 0.001f)
         {
             progress = panelsDeployed ? 1f : 0f;
@@ -109,19 +164,26 @@ public class SolarPanelController : MonoBehaviour
         }
 
         float targetProgress = panelsDeployed ? 1f : 0f;
-        progress = Mathf.MoveTowards(progress, targetProgress,
+
+        progress = Mathf.MoveTowards(
+            progress,
+            targetProgress,
             Mathf.Max(0f, rotationSpeed) / travel * Time.deltaTime);
     }
 
     private int GetDeploymentPercent()
     {
-        if (!hingesValid) return 0;
-        return Mathf.RoundToInt((leftProgress + rightProgress) * 50f);
+        if (!hingesValid)
+            return 0;
+
+        return Mathf.RoundToInt(
+            (leftProgress + rightProgress) * 50f);
     }
 
     private void UpdateButton()
     {
-        if (buttonText == null) return;
+        if (buttonText == null)
+            return;
 
         if (!hingesValid)
         {
@@ -135,18 +197,28 @@ public class SolarPanelController : MonoBehaviour
 
     private void SnapToCurrentState()
     {
-        SetLocalAngle(leftHinge, panelsDeployed ? leftDeployedAngle : leftStowedAngle);
-        SetLocalAngle(rightHinge, panelsDeployed ? rightDeployedAngle : rightStowedAngle);
+        SetLocalAngle(
+            leftHinge,
+            panelsDeployed ? leftDeployedAngle : leftStowedAngle);
+
+        SetLocalAngle(
+            rightHinge,
+            panelsDeployed ? rightDeployedAngle : rightStowedAngle);
     }
 
     private void RotateToAngle(Transform hinge, float targetAngle)
     {
-        if (hinge == null) return;
+        if (hinge == null)
+            return;
 
         Vector3 euler = hinge.localEulerAngles;
         float currentAngle = GetAxisAngle(euler);
+
         float newAngle = Mathf.MoveTowardsAngle(
-            currentAngle, targetAngle, Mathf.Max(0f, rotationSpeed) * Time.deltaTime);
+            currentAngle,
+            targetAngle,
+            Mathf.Max(0f, rotationSpeed) * Time.deltaTime);
+
         SetLocalAngle(hinge, newAngle);
     }
 
@@ -163,15 +235,18 @@ public class SolarPanelController : MonoBehaviour
 
     private void SetLocalAngle(Transform hinge, float angle)
     {
-        if (hinge == null) return;
+        if (hinge == null)
+            return;
 
         Vector3 euler = hinge.localEulerAngles;
+
         switch (rotationAxis)
         {
             case RotationAxis.X: euler.x = angle; break;
             case RotationAxis.Y: euler.y = angle; break;
             case RotationAxis.Z: euler.z = angle; break;
         }
+
         hinge.localEulerAngles = euler;
     }
 }
