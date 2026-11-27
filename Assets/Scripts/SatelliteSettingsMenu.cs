@@ -446,7 +446,10 @@ public class SatelliteSettingsMenu : MonoBehaviour
         textSizeChoice = Mathf.Clamp(choice, 0, 2);
         float[] factors = { 0.9f, 1f, 1.1f };
         for (int i = 0; i < appTexts.Count && i < initialFontSizes.Count; i++)
-            if (appTexts[i] != null) appTexts[i].fontSize = initialFontSizes[i] * factors[textSizeChoice];
+        {
+            if (appTexts[i] != null)
+                appTexts[i].fontSize = initialFontSizes[i] * factors[textSizeChoice];
+        }
 
         Transform choices = settingsContent.Find("GeneratedSettingsMenu/Viewport/SettingsList/TextSizeCard/Choices");
         if (choices == null) return;
