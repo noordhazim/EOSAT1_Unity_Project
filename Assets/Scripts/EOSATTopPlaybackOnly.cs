@@ -227,10 +227,13 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             !Read(source, "earth", out Transform earth) || earth == null)
             return false;
         Vector3 radial = satellite.position - earth.position;
+        bool hasPhysicalRadial = Read(source, "PhysicalRadialPosition", out Vector3 physicalRadial);
+        if (hasPhysicalRadial) radial = physicalRadial;
         if (radial.sqrMagnitude < .0001f) return false;
         float radius = 0f;
+        if (hasPhysicalRadial) Read(source, "PhysicalEarthRadius", out radius);
         MeshFilter mesh = earth.GetComponent<MeshFilter>();
-        if (mesh != null && mesh.sharedMesh != null)
+        if (radius <= 0f && mesh != null && mesh.sharedMesh != null)
         {
             Vector3 ext = mesh.sharedMesh.bounds.extents;
             Vector3 scale = earth.lossyScale;

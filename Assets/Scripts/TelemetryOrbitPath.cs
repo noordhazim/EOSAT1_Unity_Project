@@ -6,6 +6,7 @@ using UnityEngine;
 
 // Draws the recorded ECI orbit from the same CSV used by telemetry_streamer.py.
 // Add to an ACTIVE, empty GameObject. Leave the previous OrbitPath disabled.
+[DefaultExecutionOrder(500)]
 public class TelemetryOrbitPath : MonoBehaviour
 {
     [Header("References")]
@@ -22,10 +23,44 @@ public class TelemetryOrbitPath : MonoBehaviour
 
     private readonly List<GameObject> dashObjects = new List<GameObject>();
     private Material lineMaterial;
+    private EOSATUnifiedReplay replay;
+    private int drawnRevision = -1;
+    private Vector3 drawnOrigin;
+    private bool usingOfficialReplay;
 
     private void Start()
     {
-        DrawOrbit();
+        replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+        if (earth == null && replay != null) earth = replay.earth;
+        if (!TryDrawOfficialOrbit()) DrawOrbit();
+    }
+
+    private void LateUpdate()
+    {
+        if (replay == null || !replay.isActiveAndEnabled || !replay.HasFrame) return;
+        Vector3 origin = replay.earth != null ? replay.earth.position : Vector3.zero;
+        if (!usingOfficialReplay || drawnRevision != replay.VisualClearanceRevision ||
+            (origin - drawnOrigin).sqrMagnitude > .000001f)
+            TryDrawOfficialOrbit();
+    }
+
+    private bool TryDrawOfficialOrbit()
+    {
+        if (replay == null || !replay.isActiveAndEnabled) return false;
+        var positions = new List<Vector3>();
+        if (!replay.TryGetVisualOrbitPositions(positions)) return false;
+        BuildDashes(positions);
+        usingOfficialReplay = true;
+        drawnRevision = replay.VisualClearanceRevision;
+        drawnOrigin = replay.earth != null ? replay.earth.position : Vector3.zero;
+        return true;
+    }
+
+    private void ClearDashes()
+    {
+        foreach (GameObject dash in dashObjects)
+            if (dash != null) { dash.SetActive(false); Destroy(dash); }
+        dashObjects.Clear();
     }
 
     private void DrawOrbit()
@@ -99,20 +134,28 @@ public class TelemetryOrbitPath : MonoBehaviour
             return;
         }
 
-        Shader shader = Shader.Find("Sprites/Default");
-        if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
-        if (shader == null)
-        {
-            Debug.LogError("TelemetryOrbitPath: Could not find a supported line shader.", this);
-            return;
-        }
-        lineMaterial = new Material(shader);
-        lineMaterial.name = "Telemetry Orbit Line (Runtime)";
+        BuildDashes(positions);
+    }
 
-        int stride = pointsPerDash + pointsPerGap;
+    private void BuildDashes(List<Vector3> positions)
+    {
+        ClearDashes();
+        if (lineMaterial == null)
+        {
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
+            if (shader == null)
+            {
+                Debug.LogError("TelemetryOrbitPath: Could not find a supported line shader.", this);
+                return;
+            }
+            lineMaterial = new Material(shader);
+            lineMaterial.name = "Telemetry Orbit Line (Runtime)";
+        }
+        int stride = Mathf.Max(2, pointsPerDash) + Mathf.Max(1, pointsPerGap);
         for (int start = 0; start < positions.Count - 1; start += stride)
         {
-            int end = Mathf.Min(start + pointsPerDash, positions.Count - 1);
+            int end = Mathf.Min(start + Mathf.Max(2, pointsPerDash), positions.Count - 1);
             if (end <= start) continue;
 
             GameObject dash = new GameObject("OrbitDash_" + start);
@@ -134,7 +177,7 @@ public class TelemetryOrbitPath : MonoBehaviour
                 line.SetPosition(p - start, positions[p]);
         }
 
-        Debug.Log($"TelemetryOrbitPath: Drew {dashObjects.Count} dashed segments from {positions.Count} CSV positions.", this);
+        Debug.Log($"TelemetryOrbitPath: Drew {dashObjects.Count} dashed segments from {positions.Count} trajectory positions.", this);
     }
 
     private static float Read(string[] cells, int index)
@@ -144,6 +187,7 @@ public class TelemetryOrbitPath : MonoBehaviour
 
     private void OnDestroy()
     {
+        ClearDashes();
         if (lineMaterial != null) Destroy(lineMaterial);
     }
 }

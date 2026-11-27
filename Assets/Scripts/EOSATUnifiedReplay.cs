@@ -68,6 +68,12 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     public float GeneratedWatts { get; private set; }
     public bool HasPowerData { get; private set; }
     public Vector3 SunDirection { get; private set; }
+    // Unmodified physical radial vector, in the original Earth-scaled Unity units.
+    // Use these for physical eclipse geometry, not the exaggerated visual orbit.
+    public Vector3 PhysicalRadialPosition { get; private set; }
+    public float PhysicalEarthRadius { get { return visualEarthRadius; } }
+    public int VisualClearanceRevision { get { return presentation != null ? presentation.ClearanceRevision : 0; } }
+    private EOSATOrbitPresentation presentation;
     public Vector3 SpacecraftPosition { get { return satellite != null ? satellite.position : Vector3.zero; } }
     public string StatusMessage { get; private set; } = "Not started";
 
@@ -170,6 +176,9 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         EndMET = frames[frames.Count - 1].met_s;
         CurrentMET = StartMET;
         HasFrame = true;
+        presentation = GetComponent<EOSATOrbitPresentation>();
+        if (presentation == null) presentation = gameObject.AddComponent<EOSATOrbitPresentation>();
+        presentation.Initialize(this);
         StatusMessage = "Official sample replay: " + frames.Count + " frames";
         ApplyTime();
         Debug.Log("EOSAT unified orbit: " + StatusMessage + ", MET " + StartMET + " to " + EndMET +
@@ -262,10 +271,18 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
             ? p0 : Hermite(p0, velocity0, p1, velocity1, seconds, t);
         Quaternion q = Quaternion.Slerp(AttitudeUnity(a.attitude.q_body_to_eci),
             AttitudeUnity(b.attitude.q_body_to_eci), t) * Quaternion.Euler(modelAlignmentEuler);
+        // The radial transform is purely presentational: preserve the ECI direction,
+        // quaternion, time, telemetry velocity and actual altitude.
+        PhysicalRadialPosition = p;
+        WingPyFraction = Fraction(a.deploy.wing_py, b.deploy.wing_py, t);
+        WingMyFraction = Fraction(a.deploy.wing_my, b.deploy.wing_my, t);
+        if (satellite != null) satellite.rotation = q;
+        if (animateSolarWings) SetWingHinges(WingPyFraction, WingMyFraction);
+        if (presentation != null) presentation.RefreshClearance();
         if (satellite != null)
         {
             Vector3 earthOrigin = earth != null ? earth.position : Vector3.zero;
-            satellite.SetPositionAndRotation(earthOrigin + p, q);
+            satellite.SetPositionAndRotation(earthOrigin + (presentation != null ? presentation.ToVisualRadial(p) : p), q);
         }
         if (earth != null && rotateEarthFromGmst && originalEarthRotationStored)
         {
@@ -298,17 +315,29 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         AocsMode = d.attitude != null ? (d.attitude.aocs_mode ?? "") : "";
         SimTimestamp = d.sim_time ?? "";
         AntennaState = d.deploy.antenna != null ? (d.deploy.antenna.state ?? "UNKNOWN") : "UNKNOWN";
-        WingPyFraction = Fraction(a.deploy.wing_py, b.deploy.wing_py, t);
-        WingMyFraction = Fraction(a.deploy.wing_my, b.deploy.wing_my, t);
         WingPyState = d.deploy.wing_py != null ? (d.deploy.wing_py.state ?? "UNKNOWN") : "UNKNOWN";
         WingMyState = d.deploy.wing_my != null ? (d.deploy.wing_my.state ?? "UNKNOWN") : "UNKNOWN";
         HasPowerData = d.power != null;
         HasBatteryPercent = HasPowerData && d.power.battery != null;
         if (HasPowerData) GeneratedWatts = d.power.generated_w;
         if (HasBatteryPercent) BatteryPercent = d.power.battery.soc_pct;
-        if (animateSolarWings) SetWingHinges(WingPyFraction, WingMyFraction);
         if (updateNoorTelemetryDisplay && previousIndex != lo) UpdateNoorDisplay();
         previousIndex = lo;
+    }
+
+    // Used by TelemetryOrbitPath: draw the same official samples and radial mapping
+    // as replay, including a changed clearance floor after a wing deploys.
+    public bool TryGetVisualOrbitPositions(List<Vector3> positions)
+    {
+        if (positions == null || !HasFrame || frames.Count < 2) return false;
+        positions.Clear();
+        Vector3 origin = earth != null ? earth.position : Vector3.zero;
+        foreach (State frame in frames)
+        {
+            Vector3 p = Eci(frame.orbit.pos_eci_km) * (visualEarthRadius / Mathf.Max(1f, frame.earth.radius_km));
+            positions.Add(origin + (presentation != null ? presentation.ToVisualRadial(p) : p));
+        }
+        return true;
     }
 
     private static float Fraction(Wing a, Wing b, float t)
