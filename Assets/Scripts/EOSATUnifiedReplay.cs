@@ -75,6 +75,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     public float PhysicalEarthRadius { get { return visualEarthRadius; } }
     public int VisualClearanceRevision { get { return presentation != null ? presentation.ClearanceRevision : 0; } }
     private EOSATOrbitPresentation presentation;
+    private EOSATWarningSystem warningSystem;
     public Vector3 SpacecraftPosition { get { return satellite != null ? satellite.position : Vector3.zero; } }
     public string StatusMessage { get; private set; } = "Not started";
 
@@ -131,12 +132,16 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     private float leftStowed, rightStowed, leftDeployed, rightDeployed;
     private string wingAxis = "Y";
     private int previousIndex = -1;
+    private bool previousWarningTest;
     private readonly HashSet<int> timelineHolds = new HashSet<int>();
     public void BeginTimelineHold(int owner) { timelineHolds.Add(owner); }
     public void EndTimelineHold(int owner) { timelineHolds.Remove(owner); }
 
     private void Awake()
     {
+        warningSystem = GetComponent<EOSATWarningSystem>();
+        if (warningSystem == null) warningSystem = gameObject.AddComponent<EOSATWarningSystem>();
+        warningSystem.Initialize(this);
         PlaybackSpeed = Mathf.Clamp(initialSpeed, .1f, 100f);
         // Ignore older serialized false values: the operator starts playback from the HUD.
         IsPaused = true;
@@ -167,6 +172,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         if (officialSample == null)
         {
             StatusMessage = "Missing Assets/Resources/EOSAT_Client_Sample.txt";
+            if (warningSystem != null) warningSystem.ReportRecordingIssue(StatusMessage);
             Debug.LogError("EOSAT unified orbit: " + StatusMessage);
             return;
         }
@@ -174,6 +180,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         if (frames.Count < 2)
         {
             StatusMessage = "No usable smo-vr/1 frames in sample";
+            if (warningSystem != null) warningSystem.ReportRecordingIssue(StatusMessage);
             Debug.LogError("EOSAT unified orbit: " + StatusMessage);
             return;
         }
@@ -193,31 +200,59 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     private void LoadFrames()
     {
         frames.Clear();
+        int rejected = 0;
         using (StringReader reader = new StringReader(officialSample.text))
         {
             string line;
             while ((line = reader.ReadLine()) != null)
             {
-                if (string.IsNullOrWhiteSpace(line) || line.IndexOf("\"type\"", StringComparison.Ordinal) < 0) continue;
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (line.IndexOf("\"type\"", StringComparison.Ordinal) < 0) { rejected++; continue; }
                 try
                 {
                     State row = JsonUtility.FromJson<State>(line);
+                    if (row != null && row.type == "hello") continue;
                     if (Valid(row)) frames.Add(row);
+                    else if (row == null || row.type == "state") rejected++;
                 }
-                catch (Exception) { /* Skip client hello or incomplete/corrupt rows. */ }
+                catch (Exception) { rejected++; }
             }
         }
         frames.Sort((a, b) => a.met_s.CompareTo(b.met_s));
+        int duplicates = 0;
+        for (int i = frames.Count - 1; i > 0; i--)
+            if (frames[i].met_s <= frames[i - 1].met_s) { frames.RemoveAt(i); duplicates++; }
+        if (warningSystem != null && rejected + duplicates > 0)
+            warningSystem.ReportRecordingIssue("Rejected " + rejected + " invalid / " + duplicates + " duplicate telemetry frames.");
     }
 
     private static bool Valid(State s)
     {
         if (s == null || s.type != "state" || s.orbit == null || s.attitude == null ||
             s.earth == null || s.sun == null || s.deploy == null) return false;
-        return Has3(s.orbit.pos_eci_km) && Has3(s.orbit.vel_eci_km_s) &&
-               s.attitude.q_body_to_eci != null && s.attitude.q_body_to_eci.Length >= 4 &&
-               Has3(s.sun.dir_eci) && s.earth.radius_km > 0f &&
-               !float.IsNaN(s.met_s) && !float.IsInfinity(s.met_s);
+        if (!HasFinite(s.orbit.pos_eci_km, 3) || !HasFinite(s.orbit.vel_eci_km_s, 3) ||
+            !HasFinite(s.attitude.q_body_to_eci, 4) || !HasFinite(s.sun.dir_eci, 3) ||
+            !Finite(s.earth.radius_km) || s.earth.radius_km < 6000f || s.earth.radius_km > 7000f ||
+            !Finite(s.met_s) || !Finite(s.earth.gmst_deg) || !Finite(s.orbit.alt_km) ||
+            !Finite(s.orbit.lat_deg) || !Finite(s.orbit.lon_deg)) return false;
+        float radialKm = Eci(s.orbit.pos_eci_km).magnitude;
+        float speedKmS = Eci(s.orbit.vel_eci_km_s).magnitude;
+        // Reject extreme corrupt states rather than teleporting the VR user.
+        if (radialKm < s.earth.radius_km || radialKm > s.earth.radius_km + 2500f || speedKmS > 15f ||
+            s.orbit.alt_km < 0f || s.orbit.alt_km > 2500f || Mathf.Abs(s.orbit.lat_deg) > 90.01f ||
+            Mathf.Abs(s.orbit.lon_deg) > 360.01f) return false;
+        float[] q = s.attitude.q_body_to_eci;
+        float qNorm = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+        return qNorm > .5f && qNorm < 1.5f && Eci(s.sun.dir_eci).sqrMagnitude > .0001f &&
+            (s.deploy.wing_py == null || Finite(s.deploy.wing_py.fraction)) &&
+            (s.deploy.wing_my == null || Finite(s.deploy.wing_my.fraction));
+    }
+    private static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
+    private static bool HasFinite(float[] a, int count)
+    {
+        if (a == null || a.Length < count) return false;
+        for (int i = 0; i < count; i++) if (!Finite(a[i])) return false;
+        return true;
     }
     private static bool Has3(float[] a) { return a != null && a.Length >= 3; }
     private static Vector3 Eci(float[] v) { return Has3(v) ? new Vector3(v[0], v[2], v[1]) : Vector3.zero; }
@@ -274,6 +309,18 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         Vector3 velocity1 = Eci(b.orbit.vel_eci_km_s) * scale;
         Vector3 p = lo == frames.Count - 1 || !smoothBetweenSampleFrames
             ? p0 : Hermite(p0, velocity0, p1, velocity1, seconds, t);
+        float reportedAltitude = Mathf.Lerp(a.orbit.alt_km, b.orbit.alt_km, t);
+        float reportedSpeed = Vector3.Lerp(Eci(a.orbit.vel_eci_km_s), Eci(b.orbit.vel_eci_km_s), t).magnitude;
+        float gap = b.met_s - a.met_s;
+        bool jump = gap > 0f && gap <= 20f &&
+            (Eci(b.orbit.pos_eci_km) - Eci(a.orbit.pos_eci_km) -
+            .5f * gap * (Eci(a.orbit.vel_eci_km_s) + Eci(b.orbit.vel_eci_km_s))).magnitude > 50f;
+        if (gap > 20f || jump) p = Vector3.Lerp(p0, p1, t);
+        if (warningSystem != null && warningSystem.isActiveAndEnabled)
+        {
+            p = warningSystem.ApplyTest(p, visualEarthRadius, radiusKm, ref reportedAltitude);
+            warningSystem.Observe(p, visualEarthRadius, radiusKm, reportedAltitude, reportedSpeed, gap, jump);
+        }
         Quaternion q = Quaternion.Slerp(AttitudeUnity(a.attitude.q_body_to_eci),
             AttitudeUnity(b.attitude.q_body_to_eci), t) * Quaternion.Euler(modelAlignmentEuler);
         // The radial transform is purely presentational: preserve the ECI direction,
@@ -308,8 +355,8 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
             sunDirectionalLight.transform.rotation = Quaternion.LookRotation(-SunDirection, Vector3.up);
         // Do not dim the global Sun merely because THIS spacecraft is in eclipse.
 
-        AltitudeKm = Mathf.Lerp(a.orbit.alt_km, b.orbit.alt_km, t);
-        VelocityKmS = Vector3.Lerp(Eci(a.orbit.vel_eci_km_s), Eci(b.orbit.vel_eci_km_s), t).magnitude;
+        AltitudeKm = reportedAltitude;
+        VelocityKmS = reportedSpeed;
         Latitude = Mathf.Lerp(a.orbit.lat_deg, b.orbit.lat_deg, t);
         Longitude = Mathf.LerpAngle(a.orbit.lon_deg, b.orbit.lon_deg, t);
         InEclipse = d.sun.in_eclipse;
@@ -326,7 +373,9 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         HasBatteryPercent = HasPowerData && d.power.battery != null;
         if (HasPowerData) GeneratedWatts = d.power.generated_w;
         if (HasBatteryPercent) BatteryPercent = d.power.battery.soc_pct;
-        if (updateNoorTelemetryDisplay && previousIndex != lo) UpdateNoorDisplay();
+        bool testingNow = warningSystem != null && warningSystem.IsTestActive;
+        if (updateNoorTelemetryDisplay && (previousIndex != lo || testingNow || previousWarningTest)) UpdateNoorDisplay();
+        previousWarningTest = testingNow;
         previousIndex = lo;
     }
 
