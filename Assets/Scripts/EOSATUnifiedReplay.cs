@@ -13,7 +13,8 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
 {
     [Header("Client sample (Assets/Resources/EOSAT_Client_Sample.txt)")]
     public TextAsset officialSample;
-    public bool startPaused = false;
+    [Tooltip("Legacy setting retained for scene compatibility. This replay now always starts paused.")]
+    public bool startPaused = true;
     [Range(0.1f, 100f)] public float initialSpeed = 1f;
     public bool loopPlayback = false;
 
@@ -130,11 +131,15 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     private float leftStowed, rightStowed, leftDeployed, rightDeployed;
     private string wingAxis = "Y";
     private int previousIndex = -1;
+    private readonly HashSet<int> timelineHolds = new HashSet<int>();
+    public void BeginTimelineHold(int owner) { timelineHolds.Add(owner); }
+    public void EndTimelineHold(int owner) { timelineHolds.Remove(owner); }
 
     private void Awake()
     {
         PlaybackSpeed = Mathf.Clamp(initialSpeed, .1f, 100f);
-        IsPaused = startPaused;
+        // Ignore older serialized false values: the operator starts playback from the HUD.
+        IsPaused = true;
         if (earth != null)
         {
             originalEarthRotation = earth.rotation;
@@ -230,7 +235,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     private void Update()
     {
         if (!HasFrame) return;
-        if (!IsPaused)
+        if (!IsPaused && timelineHolds.Count == 0)
         {
             CurrentMET += Time.unscaledDeltaTime * PlaybackSpeed;
             if (CurrentMET >= EndMET)
@@ -411,8 +416,18 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         hinge.localEulerAngles = e;
     }
 
-    public void TogglePause() { if (CanControlPlayback) IsPaused = !IsPaused; }
-    public void SetPaused(bool paused) { if (CanControlPlayback) IsPaused = paused; }
+    public void TogglePause() { SetPaused(!IsPaused); }
+    public void SetPaused(bool paused)
+    {
+        if (!CanControlPlayback) return;
+        // PLAY at the end of the recording begins a fresh replay.
+        if (!paused && CurrentMET >= EndMET)
+        {
+            CurrentMET = StartMET;
+            ApplyTime();
+        }
+        IsPaused = paused;
+    }
     public void SetPlaybackSpeed(float speed) { if (CanControlPlayback) PlaybackSpeed = Mathf.Clamp(speed, .1f, 100f); }
     public void SeekNormalized(float fraction)
     {

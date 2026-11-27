@@ -22,7 +22,11 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
     private TMP_Text timeLabel, endLabel, playbackLabel, pauseLabel;
     private Button pauseButton;
     private readonly Button[] speedButtons = new Button[3];
-    private Slider seekSlider;
+    private EOSATPlaybackTimeline seekSlider;
+    private EOSATUnifiedReplay heldReplay;
+    private int heldTimelineId;
+    // Each scrub receives its own integer token; no deprecated Unity object ID API.
+    private static int nextTimelineHoldId;
     private Sprite roundedSprite;
     private float refreshAt;
     private bool hasPlayableSource;
@@ -69,6 +73,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
 
     private void FindSources()
     {
+        if (officialBridge == null) officialBridge = FindFirstObjectByType<EOSATUnifiedReplay>();
         if (officialBridge == null) officialBridge = FindByClassName("EOSATOfficialVRBridge");
         if (telemetryReceiver == null) telemetryReceiver = FindByClassName("TelemetryReceiver");
         if (telemetryDisplay == null) telemetryDisplay = FindByClassName("TelemetryDisplay");
@@ -210,7 +215,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         }
         bool seekAvailable = canControl && HasMethod(source, "SeekNormalized", typeof(float));
         seekSlider.interactable = seekAvailable;
-        if (Read(source, "PlaybackNormalized", out float fraction))
+        if (!seekSlider.IsScrubbing && Read(source, "PlaybackNormalized", out float fraction))
             seekSlider.SetValueWithoutNotify(Mathf.Clamp01(fraction));
     }
 
@@ -294,6 +299,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         Vector2 offsetMin, Vector2 offsetMax)
     {
         var obj = new GameObject(name, typeof(RectTransform));
+        obj.layer = parent.gameObject.layer; // preserve the XR UI raycast layer
         obj.transform.SetParent(parent, false);
         RectTransform rect = obj.GetComponent<RectTransform>();
         rect.anchorMin = min;
@@ -383,7 +389,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         RectTransform panel = Box("BOTTOM PLAYBACK BAR", generatedRoot,
             Vector2.zero, new Vector2(1, 0),
             new Vector2(22, 17), new Vector2(-22, 84), Back, true);
-        pauseButton = Button("Play Pause", panel, "PAUSE",
+        pauseButton = Button("Play Pause", panel, "PLAY",
             new Vector2(17, 11), new Vector2(77, -11), () =>
             {
                 MonoBehaviour src = PlaybackSource();
@@ -392,6 +398,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
                     bool paused = Read(src, "IsPaused", out bool value) && value;
                     Run(src, "SetPaused", !paused);
                 }
+                UpdateDisplay();
             });
         pauseLabel = pauseButton.GetComponentInChildren<TMP_Text>();
         float[] speeds = { 1, 20, 40 };
@@ -407,8 +414,21 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             Vector2.zero, new Vector2(0, 1), new Vector2(256, 0), new Vector2(379, 0));
         RectTransform sliderRect = Rect("Mission timeline", panel, Vector2.zero, Vector2.one,
             new Vector2(389, 12), new Vector2(-168, -12));
-        seekSlider = sliderRect.gameObject.AddComponent<Slider>();
+        // Full-height transparent target: the visible thin track is not the hit area.
+        Image hitArea = sliderRect.gameObject.AddComponent<Image>();
+        hitArea.color = new Color(0f, 0f, 0f, .008f);
+        hitArea.canvasRenderer.cullTransparentMesh = false;
+        hitArea.raycastTarget = true;
+        seekSlider = sliderRect.gameObject.AddComponent<EOSATPlaybackTimeline>();
         seekSlider.direction = Slider.Direction.LeftToRight;
+        seekSlider.navigation = new Navigation { mode = Navigation.Mode.None };
+        seekSlider.ScrubStarted = () =>
+        {
+            heldReplay = PlaybackSource() as EOSATUnifiedReplay;
+            heldTimelineId = ++nextTimelineHoldId;
+            if (heldReplay != null) heldReplay.BeginTimelineHold(heldTimelineId);
+        };
+        seekSlider.ScrubEnded = ReleaseTimelineHold;
         seekSlider.minValue = 0;
         seekSlider.maxValue = 1;
         RectTransform track = Box("Track", sliderRect, new Vector2(0, .5f),
@@ -420,7 +440,13 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         seekSlider.fillRect = fill;
         seekSlider.handleRect = handle;
         seekSlider.targetGraphic = handle.GetComponent<Image>();
-        seekSlider.onValueChanged.AddListener(value => Run(PlaybackSource(), "SeekNormalized", value));
+        // All slider input goes to its parent hit area, not the moving handle.
+        seekSlider.targetGraphic.raycastTarget = false;
+        seekSlider.onValueChanged.AddListener(value =>
+        {
+            Run(PlaybackSource(), "SeekNormalized", value);
+            UpdateDisplay();
+        });
         endLabel = Label("End time", panel, "of --:--:--", 14, Muted,
             new Vector2(1, 0), Vector2.one, new Vector2(-157, 0),
             new Vector2(-16, 0), TextAlignmentOptions.Center);
@@ -429,8 +455,21 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             new Vector2(-75, 20), new Vector2(75, 36), TextAlignmentOptions.Center);
     }
 
+    private void ReleaseTimelineHold()
+    {
+        if (heldReplay != null) heldReplay.EndTimelineHold(heldTimelineId);
+        heldReplay = null;
+    }
+
+    private void OnDisable()
+    {
+        if (seekSlider != null) seekSlider.CancelScrub();
+        ReleaseTimelineHold();
+    }
+
     private void OnDestroy()
     {
+        ReleaseTimelineHold();
         if (roundedSprite == null) return;
         Texture2D texture = roundedSprite.texture;
         Destroy(roundedSprite);
