@@ -41,10 +41,15 @@ public class SolarPanelControlFix : MonoBehaviour
     private bool hasEclipseState;
     private bool lastEclipseState;
 
+    private Texture2D progressTexture;
+    private Sprite progressSprite;
+
     private void Awake()
     {
         if (replay == null)
             replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+
+        CreateSolidProgressSprite();
 
         nxDeployed = IsCloserToDeployed(
             nxHinge, nxStowedAngle, nxDeployedAngle);
@@ -60,7 +65,8 @@ public class SolarPanelControlFix : MonoBehaviour
         WireButton(deployAllButton, DeployAll);
         WireButton(retractAllButton, RetractAll);
 
-        // With no separate retract button, the existing wing button toggles.
+        // If no separate retract button is assigned, the existing wing
+        // button toggles that wing between deployed and stowed.
         WireButton(
             deployNXButton,
             retractNXButton == null ? ToggleNX : DeployNX);
@@ -95,13 +101,14 @@ public class SolarPanelControlFix : MonoBehaviour
     private void Start()
     {
         if (nxHinge == null || pxHinge == null)
-            Debug.LogError("Assign both NX and PX hinges to SolarPanelControlFix.", this);
+            Debug.LogError(
+                "Assign both NX and PX hinges to SolarPanelControlFix.",
+                this);
 
         if (EventSystem.current == null)
-            Debug.LogError("No active EventSystem: UI buttons cannot receive clicks.", this);
-
-        CheckFillImage(nxProgress, "NX");
-        CheckFillImage(pxProgress, "PX");
+            Debug.LogError(
+                "No active EventSystem: UI buttons cannot receive clicks.",
+                this);
 
         UpdateUI();
     }
@@ -126,6 +133,36 @@ public class SolarPanelControlFix : MonoBehaviour
         UpdateUI();
     }
 
+    private void CreateSolidProgressSprite()
+    {
+        progressTexture = new Texture2D(
+            1, 1, TextureFormat.RGBA32, false);
+
+        progressTexture.SetPixel(0, 0, Color.white);
+        progressTexture.Apply();
+
+        progressSprite = Sprite.Create(
+            progressTexture,
+            new Rect(0, 0, 1, 1),
+            new Vector2(0.5f, 0.5f),
+            100f);
+
+        ConfigureProgressImage(nxProgress);
+        ConfigureProgressImage(pxProgress);
+    }
+
+    private void ConfigureProgressImage(Image image)
+    {
+        if (image == null)
+            return;
+
+        image.sprite = progressSprite;
+        image.type = Image.Type.Filled;
+        image.fillMethod = Image.FillMethod.Horizontal;
+        image.fillOrigin = (int)Image.OriginHorizontal.Left;
+        image.preserveAspect = false;
+    }
+
     private float GetMotionDeltaTime()
     {
         if (automaticEclipseControl && replay != null)
@@ -136,7 +173,7 @@ public class SolarPanelControlFix : MonoBehaviour
             return Time.unscaledDeltaTime * replay.PlaybackSpeed;
         }
 
-        // Manual panel movement continues if replay is paused.
+        // Manual movement continues while the replay is paused.
         return Time.deltaTime;
     }
 
@@ -155,7 +192,8 @@ public class SolarPanelControlFix : MonoBehaviour
         UpdateCombinedState();
 
         Debug.Log(
-            $"Eclipse={inEclipse}; panel target={(inEclipse ? "STOWED" : "DEPLOYED")}",
+            $"Eclipse={inEclipse}; panel target=" +
+            $"{(inEclipse ? "STOWED" : "DEPLOYED")}",
             this);
     }
 
@@ -398,13 +436,12 @@ public class SolarPanelControlFix : MonoBehaviour
             button.onClick.RemoveListener(action);
     }
 
-    private void CheckFillImage(Image image, string wingName)
+    private void OnDestroy()
     {
-        if (image != null && image.type != Image.Type.Filled)
-        {
-            Debug.LogWarning(
-                $"{wingName} progress Image must have Image Type set to Filled.",
-                image);
-        }
+        if (progressSprite != null)
+            Destroy(progressSprite);
+
+        if (progressTexture != null)
+            Destroy(progressTexture);
     }
 }
