@@ -3,12 +3,13 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
+using UnityEngine.XR.Interaction.Toolkit.UI;
 using TMPro;
 
 // EOSAT-1: client-defined ECI and body axes, plus Earth and Sun pointing vectors.
 // NON-DESTRUCTIVE: visualizes the active replay; never moves satellite, Earth, cameras, or UI.
 // Client right-handed ECI -> Unity: (x,z,y). Client body +X=flight, +Y=wings, +Z=nadir.
-// Compact, VR-clickable Vector Key shown only inside Noor's Dashboard tab.
+// Identical Vector Keys in desktop and VR Dashboard tabs; shared vector state.
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(800)]
 public sealed class EOSATCoordinateVectors : MonoBehaviour
@@ -28,8 +29,10 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
 
     [Header("Vector legend — join Noor's existing VR-ready HUD")]
     public bool showLegend = true;
-    [Tooltip("Existing stationary, VR-interactable SatelliteUI Canvas. Leave empty to discover by name.")]
+    [Tooltip("Desktop SatelliteUI Canvas. Leave empty to discover by name.")]
     public Canvas existingHudCanvas;
+    [Tooltip("World-space SatelliteUI_VR Canvas. Leave empty to discover by name, even if inactive.")]
+    public Canvas vrHudCanvas;
     // Retained for backward compatibility with old scene files. No longer used:
     // the key ALWAYS joins the existing HUD Canvas and never follows a camera.
     [HideInInspector] public LegendPlacement legendPlacement = LegendPlacement.Auto;
@@ -78,35 +81,54 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
     private bool attemptedSourceSearch;
     private bool warnedNoSunSource;
 
-    private GameObject legendRoot;
-    private RectTransform legendPanel;
     [Header("Dashboard placement (optional overrides)")]
     [Tooltip("The existing Dashboard tab content. Normally found automatically under SideMenuPanel.")]
     public RectTransform dashboardContentOverride;
     [Tooltip("Existing camera-view card used to position the key directly above it.")]
     public RectTransform cameraCardOverride;
-    private RectTransform dashboardContent;
-    private RectTransform cameraCard;
-    private Transform dashboardVisibilityTarget;
-    private float nextLegendLayoutRefresh;
-    private bool warnedMissingDashboard;
+    [Tooltip("Optional VR Dashboard Content override (must be inside SatelliteUI_VR).")]
+    public RectTransform vrDashboardContentOverride;
+    [Tooltip("Optional VR camera card override (must be inside SatelliteUI_VR).")]
+    public RectTransform vrCameraCardOverride;
+
+    private sealed class Legend
+    {
+        public Canvas canvas;
+        public GameObject legendRoot;
+        public RectTransform legendPanel;
+        public RectTransform dashboardContent;
+        public RectTransform cameraCard;
+        public Transform dashboardVisibilityTarget;
+        public readonly Image[] legendRowBackgrounds = new Image[3];
+        public int lastLegendMask = -1;
+        public bool warnedMissingDashboard;
+    }
+
+    private readonly Legend desktopLegend = new Legend();
+    private readonly Legend vrLegend = new Legend();
     private TMP_FontAsset legendFont;
-    private readonly Image[] legendRowBackgrounds = new Image[3];
-    // Read-only inspector diagnostics: confirms a Quest UI event reached the actual button.
+    private float nextLegendLayoutRefresh;
+    private float nextLegendBindTime;
     [Header("Vector Key UI diagnostics (Play Mode)")]
     [SerializeField] private bool sharesExistingHudRaycaster;
+    [SerializeField] private bool desktopLegendCreated;
+    [SerializeField] private bool vrLegendCreated;
+    [SerializeField] private bool vrLegendVisible;
+    [SerializeField] private bool vrHudRaycasterActive;
+    [SerializeField] private bool vrXRInputModuleActive;
+    [SerializeField] private int vrPanelClickCount;
+    [SerializeField] private string lastVRPanelClick = "None";
+    private bool warnedMissingXRInputModule;
+    private bool warnedVRCanvasMode;
     [SerializeField] private int vectorKeyClickCount;
     [SerializeField] private string lastVectorKeyClick = "None";
-    private float nextLegendBindTime;
-    private bool warnedMissingHud;
-    private int lastLegendMask = -1;
 
     private void Start()
     {
         UpgradeLegacySettingsIfNeeded();
         AutoBind();
         CreateArrows();
-        TryCreateLegend();
+        TryCreateLegends();
     }
 
     private void UpgradeLegacySettingsIfNeeded()
@@ -233,25 +255,29 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
 
     private void LateUpdate()
     {
-        // UI is a child of the original Dashboard tab, not the headset camera.
-        if (legendRoot == null && showLegend && Time.unscaledTime >= nextLegendBindTime)
+        // Both canvases are maintained independently; the VR canvas may be
+        // inactive at startup and enabled later when the headset connects.
+        if (showLegend && Time.unscaledTime >= nextLegendBindTime)
         {
             nextLegendBindTime = Time.unscaledTime + 1f;
-            TryCreateLegend();
+            TryCreateLegends();
         }
-        if (legendRoot != null)
-        {
-            bool dashboardShown = dashboardVisibilityTarget != null &&
-                                  UIGroupVisible(dashboardVisibilityTarget) &&
-                                  (cameraCard == null || UIGroupVisible(cameraCard));
-            bool shouldShow = showLegend && dashboardShown;
-            if (legendRoot.activeSelf != shouldShow) legendRoot.SetActive(shouldShow);
-            if (Time.unscaledTime >= nextLegendLayoutRefresh)
-            {
-                nextLegendLayoutRefresh = Time.unscaledTime + .5f;
-                PositionLegendAboveCameraCard();
-            }
-        }
+        bool refreshLayout = Time.unscaledTime >= nextLegendLayoutRefresh;
+        if (refreshLayout) nextLegendLayoutRefresh = Time.unscaledTime + .5f;
+        MaintainLegend(desktopLegend, refreshLayout);
+        MaintainLegend(vrLegend, refreshLayout);
+        desktopLegendCreated = desktopLegend.legendRoot != null;
+        vrLegendCreated = vrLegend.legendRoot != null;
+        vrLegendVisible = vrLegendCreated && UIGroupVisible(vrLegend.legendRoot.transform);
+        sharesExistingHudRaycaster = HasActiveRaycaster(desktopLegend);
+        if (refreshLayout && vrLegendVisible) EnsureVRControllerInput();
+        Canvas vrInputCanvas = GetLegendInputCanvas(vrLegend);
+        TrackedDeviceGraphicRaycaster tracked = vrInputCanvas != null
+            ? vrInputCanvas.GetComponent<TrackedDeviceGraphicRaycaster>() : null;
+        vrHudRaycasterActive = tracked != null && tracked.isActiveAndEnabled;
+        EventSystem es = EventSystem.current;
+        vrXRInputModuleActive = es != null && es.currentInputModule is XRUIInputModule &&
+            es.currentInputModule.isActiveAndEnabled;
         UpdateLegendState();
         if (arrows[0] == null) return;
         if (earth == null || satellite == null) AutoBind();
@@ -364,131 +390,184 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
         arrow.tip.localScale = new Vector3(width * 4.2f, headLength, width * 4.2f);
     }
 
-    // Use the Dashboard content of Noor's EXISTING SatelliteUI canvas.
-    // This inherits its world-locked Quest 2 position and existing raycaster.
-    // The dashboard tab controls the key's visibility; no separate Canvas is created.
-    private void TryCreateLegend()
+    // Find exact scene canvases, including a disabled VR canvas. Never create
+    // a new Canvas, XR rig or EventSystem. The VR canvas gets an XRI raycaster if needed.
+    private static Canvas FindHudCanvas(string objectName)
     {
-        if (legendRoot != null) return;
-        if (existingHudCanvas == null)
+        foreach (Canvas canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            if (canvas != null && canvas.gameObject.scene.isLoaded && canvas.gameObject.name == objectName)
+                return canvas;
+        return null;
+    }
+
+    private void TryCreateLegends()
+    {
+        // Handle an older Inspector assignment pointing at the VR canvas.
+        if (existingHudCanvas != null && existingHudCanvas.gameObject.name == "SatelliteUI_VR")
         {
-            GameObject hud = GameObject.Find("SatelliteUI");
-            if (hud != null)
-            {
-                existingHudCanvas = hud.GetComponent<Canvas>();
-                if (existingHudCanvas == null)
-                    existingHudCanvas = hud.GetComponentInChildren<Canvas>(true);
-            }
+            if (vrHudCanvas == null) vrHudCanvas = existingHudCanvas;
+            existingHudCanvas = null;
         }
-        if (existingHudCanvas == null)
+        if (existingHudCanvas == null) existingHudCanvas = FindHudCanvas("SatelliteUI");
+        if (vrHudCanvas == null) vrHudCanvas = FindHudCanvas("SatelliteUI_VR");
+        TryCreateLegend(desktopLegend, existingHudCanvas, dashboardContentOverride, cameraCardOverride);
+        if (vrHudCanvas != existingHudCanvas)
+            TryCreateLegend(vrLegend, vrHudCanvas, vrDashboardContentOverride, vrCameraCardOverride);
+    }
+
+    private static bool BelongsToCanvas(RectTransform rect, Canvas canvas)
+    {
+        return rect != null && canvas != null && rect.IsChildOf(canvas.transform);
+    }
+
+    private void TryCreateLegend(Legend legend, Canvas canvas, RectTransform dashboardOverride, RectTransform cardOverride)
+    {
+        if (canvas == null) return;
+        if (legend.legendRoot != null && legend.canvas == canvas) return;
+        if (legend.legendRoot != null)
         {
-            if (!warnedMissingHud)
+            legend.legendRoot.SetActive(false);
+            Destroy(legend.legendRoot);
+            legend.legendRoot = null;
+        }
+        legend.canvas = canvas;
+        Transform menu = FindNamedBelow(canvas.transform, "SideMenuPanel");
+        if (menu == null) menu = canvas.transform;
+        legend.dashboardContent = BelongsToCanvas(dashboardOverride, canvas) ? dashboardOverride : FindDashboardContent(menu);
+        legend.cameraCard = BelongsToCanvas(cardOverride, canvas) ? cardOverride : FindCameraCard(menu);
+        // Some versions keep their camera card directly under the side panel.
+        if (legend.dashboardContent == null && legend.cameraCard != null)
+        {
+            legend.dashboardContent = legend.cameraCard.parent as RectTransform;
+            legend.dashboardVisibilityTarget = legend.cameraCard;
+        }
+        else legend.dashboardVisibilityTarget = legend.dashboardContent;
+        if (legend.dashboardContent == null)
+        {
+            if (!legend.warnedMissingDashboard)
             {
-                Debug.LogWarning("EOSAT Vector Key: existing SatelliteUI Canvas not found. " +
-                    "Assign Existing Hud Canvas. Only the vector arrows will be shown.", this);
-                warnedMissingHud = true;
+                Debug.LogWarning("EOSAT Vector Key: Dashboard content not found in " + canvas.name +
+                    ". Assign the matching Dashboard Content Override if needed.", this);
+                legend.warnedMissingDashboard = true;
             }
             return;
         }
+        legend.warnedMissingDashboard = false;
 
-        Transform menu = FindNamedBelow(existingHudCanvas.transform, "SideMenuPanel");
-        if (menu == null) menu = existingHudCanvas.transform;
-        dashboardContent = dashboardContentOverride != null ? dashboardContentOverride :
-            FindDashboardContent(menu);
-        cameraCard = cameraCardOverride != null ? cameraCardOverride :
-            FindCameraCard(menu);
-        if (dashboardContent == null && cameraCard != null)
-        {
-            // Fallback for alternative Noor prefab versions: the camera section
-            // is visible only while Dashboard is selected.
-            dashboardContent = cameraCard.parent as RectTransform;
-            dashboardVisibilityTarget = cameraCard;
-        }
-        else if (dashboardContent != null)
-        {
-            dashboardVisibilityTarget = dashboardContent;
-        }
-        if (dashboardContent == null)
-        {
-            if (!warnedMissingDashboard)
-            {
-                Debug.LogWarning("EOSAT Vector Key: DashboardContent / camera card not found. " +
-                    "Assign Dashboard Content Override in the vector Inspector. " +
-                    "The key is withheld rather than appearing on every tab.", this);
-                warnedMissingDashboard = true;
-            }
-            return;
-        }
-        // If a selectable content node exists, prefer it for auto-hide.
-        RectTransform explicitDashboard = dashboardContentOverride != null ?
-            dashboardContentOverride : FindDashboardContent(menu);
-        if (explicitDashboard != null)
-        {
-            dashboardContent = explicitDashboard;
-            dashboardVisibilityTarget = explicitDashboard;
-        }
-
-        legendRoot = new GameObject("EOSAT_VectorKey (Dashboard runtime)", typeof(RectTransform));
-        legendRoot.layer = dashboardContent.gameObject.layer; // same UI layer as Noor's working controls
-        legendRoot.transform.SetParent(dashboardContent, false);
-        legendPanel = legendRoot.GetComponent<RectTransform>();
-        legendPanel.anchorMin = legendPanel.anchorMax = new Vector2(0f, 1f);
-        legendPanel.pivot = new Vector2(0f, 1f);
-        legendPanel.sizeDelta = new Vector2(260f, 108f);
-        legendPanel.localScale = Vector3.one;
-        legendPanel.SetAsLastSibling();
-        LayoutElement layoutIgnore = legendRoot.AddComponent<LayoutElement>();
+        legend.legendRoot = new GameObject("EOSAT_VectorKey (Dashboard runtime)", typeof(RectTransform));
+        legend.legendRoot.layer = legend.dashboardContent.gameObject.layer; // same UI layer as Noor's working controls
+        legend.legendRoot.transform.SetParent(legend.dashboardContent, false);
+        legend.legendPanel = legend.legendRoot.GetComponent<RectTransform>();
+        legend.legendPanel.anchorMin = legend.legendPanel.anchorMax = new Vector2(0f, 1f);
+        legend.legendPanel.pivot = new Vector2(0f, 1f);
+        legend.legendPanel.sizeDelta = new Vector2(260f, 108f);
+        legend.legendPanel.localScale = Vector3.one;
+        legend.legendPanel.SetAsLastSibling();
+        LayoutElement layoutIgnore = legend.legendRoot.AddComponent<LayoutElement>();
         layoutIgnore.ignoreLayout = true;
         // Do not override a parent CanvasGroup: the Dashboard tab keeps control of
         // visibility and XR interactivity just like the original Noor buttons.
-        CanvasGroup ownGroup = legendRoot.AddComponent<CanvasGroup>();
+        CanvasGroup ownGroup = legend.legendRoot.AddComponent<CanvasGroup>();
         ownGroup.interactable = true;
         ownGroup.blocksRaycasts = true;
         ownGroup.ignoreParentGroups = false;
 
-        Image background = legendRoot.AddComponent<Image>();
+        Image background = legend.legendRoot.AddComponent<Image>();
         background.color = new Color(.024f, .069f, .104f, .94f);
         background.raycastTarget = false;
         legendFont = TMP_Settings.defaultFontAsset;
         if (legendFont == null)
             legendFont = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
 
-        RectTransform accent = CreateRect("Cyan accent", legendPanel, new Vector2(3f, 108f));
+        RectTransform accent = CreateRect("Cyan accent", legend.legendPanel, new Vector2(3f, 108f));
         AnchorTopLeft(accent, Vector2.zero);
         Image accentGraphic = accent.gameObject.AddComponent<Image>();
         accentGraphic.color = new Color(.14f, .75f, .85f, 1f);
         accentGraphic.raycastTarget = false;
 
-        AddTMP("VECTOR KEY", legendPanel, new Vector2(11f, -3f),
+        AddTMP("VECTOR KEY", legend.legendPanel, new Vector2(11f, -3f),
             new Vector2(235f, 23f), 15.5f, new Color(.93f,.97f,1f), true);
-        RectTransform rule = CreateRect("Rule", legendPanel, new Vector2(237f, 1f));
+        RectTransform rule = CreateRect("Rule", legend.legendPanel, new Vector2(237f, 1f));
         AnchorTopLeft(rule, new Vector2(11f, -27f));
         Image ruleGraphic = rule.gameObject.AddComponent<Image>();
         ruleGraphic.color = new Color(.20f, .52f, .63f, .60f);
         ruleGraphic.raycastTarget = false;
 
-        AddToggleRow(0, "EARTH / ECI", 30f);
-        AddToggleRow(1, "SATELLITE / BODY", 54f);
-        AddToggleRow(2, "DIRECTION", 78f);
-        PositionLegendAboveCameraCard();
-        lastLegendMask = -1;
-        UpdateLegendState();
-        // Diagnostic only. Never add or replace Noor's XR raycasters or EventSystem.
-        Canvas inputCanvas = dashboardContent.GetComponentInParent<Canvas>();
-        if (inputCanvas != null)
+        AddToggleRow(legend, 0, "EARTH / ECI", 30f);
+        AddToggleRow(legend, 1, "SATELLITE / BODY", 54f);
+        AddToggleRow(legend, 2, "DIRECTION", 78f);
+        PositionLegendAboveCameraCard(legend);
+        legend.lastLegendMask = -1;
+        UpdateLegendState(legend);
+        MaintainLegend(legend, true);
+        if (legend == vrLegend && UIGroupVisible(legend.legendRoot.transform)) EnsureVRControllerInput();
+        Debug.Log("EOSAT Vector Key: created in " + canvas.name + " (" + canvas.renderMode + ").", this);
+    }
+
+    private void MaintainLegend(Legend legend, bool refreshLayout)
+    {
+        if (legend.legendRoot == null) return;
+        bool dashboardShown = UIGroupVisible(legend.dashboardVisibilityTarget) &&
+            (legend.cameraCard == null || UIGroupVisible(legend.cameraCard));
+        bool shouldShow = showLegend && dashboardShown;
+        if (legend.legendRoot.activeSelf != shouldShow) legend.legendRoot.SetActive(shouldShow);
+        if (refreshLayout) PositionLegendAboveCameraCard(legend);
+    }
+
+    private static Canvas GetLegendInputCanvas(Legend legend)
+    {
+        return legend.dashboardContent != null
+            ? legend.dashboardContent.GetComponentInParent<Canvas>(true) : null;
+    }
+
+    // Only repair the VR UI raycaster. Do not replace Noor's EventSystem,
+    // input actions, controllers, camera, or existing XR raycaster settings.
+    private void EnsureVRControllerInput()
+    {
+        Canvas inputCanvas = GetLegendInputCanvas(vrLegend);
+        if (inputCanvas == null || !inputCanvas.isActiveAndEnabled) return;
+        if (inputCanvas.rootCanvas.renderMode != RenderMode.WorldSpace)
         {
-            foreach (BaseRaycaster raycaster in inputCanvas.GetComponents<BaseRaycaster>())
-                if (raycaster != null && raycaster.isActiveAndEnabled)
-                    sharesExistingHudRaycaster = true;
+            if (!warnedVRCanvasMode)
+            {
+                warnedVRCanvasMode = true;
+                Debug.LogWarning("EOSAT Vector Key VR: expected an existing World Space canvas. Canvas configuration left unchanged.", this);
+            }
+            return;
         }
-        if (!sharesExistingHudRaycaster)
-            Debug.LogWarning("EOSAT Vector Key: No enabled raycaster found on the parent HUD Canvas. " +
-                "Use the same Canvas / XR UI raycaster as Noor's working buttons; do not create a second EventSystem.", this);
-        legendRoot.SetActive(showLegend && dashboardVisibilityTarget != null &&
-            UIGroupVisible(dashboardVisibilityTarget) &&
-            (cameraCard == null || UIGroupVisible(cameraCard)));
-        Debug.Log("EOSAT Vector Key: Dashboard tab only, anchored above camera controls " +
-            "inside the existing SatelliteUI Canvas (" + existingHudCanvas.renderMode + ").", this);
+        warnedVRCanvasMode = false;
+        TrackedDeviceGraphicRaycaster tracked = inputCanvas.GetComponent<TrackedDeviceGraphicRaycaster>();
+        if (tracked == null)
+        {
+            tracked = inputCanvas.gameObject.AddComponent<TrackedDeviceGraphicRaycaster>();
+            Debug.Log("EOSAT Vector Key VR: added tracked-device UI raycaster to " + inputCanvas.name, this);
+        }
+        if (!tracked.enabled)
+        {
+            tracked.enabled = true;
+            Debug.Log("EOSAT Vector Key VR: enabled existing tracked-device UI raycaster on " + inputCanvas.name, this);
+        }
+        EventSystem es = EventSystem.current;
+        XRUIInputModule xrModule = es != null ? es.currentInputModule as XRUIInputModule : null;
+        if (xrModule == null || !xrModule.isActiveAndEnabled)
+        {
+            if (!warnedMissingXRInputModule)
+            {
+                warnedMissingXRInputModule = true;
+                Debug.LogWarning("EOSAT Vector Key VR: active EventSystem is not using XR UI Input Module. " +
+                    "Check the existing EventSystem and controller UI Press bindings; no input modules were replaced.", this);
+            }
+        }
+        else warnedMissingXRInputModule = false;
+    }
+
+    private static bool HasActiveRaycaster(Legend legend)
+    {
+        Canvas inputCanvas = GetLegendInputCanvas(legend);
+        if (inputCanvas == null) return false;
+        foreach (BaseRaycaster raycaster in inputCanvas.GetComponents<BaseRaycaster>())
+            if (raycaster != null && raycaster.isActiveAndEnabled) return true;
+        return false;
     }
 
     private static bool UIGroupVisible(Transform target)
@@ -578,34 +657,34 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
         return null;
     }
 
-    private void PositionLegendAboveCameraCard()
+    private void PositionLegendAboveCameraCard(Legend legend)
     {
-        if (legendPanel == null || dashboardContent == null) return;
+        if (legend.legendPanel == null || legend.dashboardContent == null) return;
         float width = 260f;
         float height = 108f;
         float x = 12f;
         float y = -44f;
-        if (cameraCard != null)
+        if (legend.cameraCard != null)
         {
             Vector3[] corners = new Vector3[4];
-            cameraCard.GetWorldCorners(corners);
-            Vector3 topLeft = dashboardContent.InverseTransformPoint(corners[1]);
-            Vector3 topRight = dashboardContent.InverseTransformPoint(corners[2]);
+            legend.cameraCard.GetWorldCorners(corners);
+            Vector3 topLeft = legend.dashboardContent.InverseTransformPoint(corners[1]);
+            Vector3 topRight = legend.dashboardContent.InverseTransformPoint(corners[2]);
             width = Mathf.Clamp(topRight.x - topLeft.x, 225f, 330f);
-            x = topLeft.x - dashboardContent.rect.xMin;
+            x = topLeft.x - legend.dashboardContent.rect.xMin;
             // Align the bottom of the Vector Key just above the camera card.
-            y = topLeft.y - dashboardContent.rect.yMax + height + 6f;
+            y = topLeft.y - legend.dashboardContent.rect.yMax + height + 6f;
         }
-        legendPanel.sizeDelta = new Vector2(width, height);
-        legendPanel.anchoredPosition = new Vector2(x, y);
+        legend.legendPanel.sizeDelta = new Vector2(width, height);
+        legend.legendPanel.anchoredPosition = new Vector2(x, y);
     }
 
-    private void AddToggleRow(int index, string caption, float top)
+    private void AddToggleRow(Legend legend, int index, string caption, float top)
     {
         // Each whole row is one conventional Unity UI Button. It receives tracked
         // controller pointer events from the EXISTING SatelliteUI XR UI raycaster.
         // All decorative text and swatches are raycastTarget=false.
-        RectTransform row = CreateRect("Vector group - " + caption, legendPanel,
+        RectTransform row = CreateRect("Vector group - " + caption, legend.legendPanel,
             new Vector2(243f, 23f));
         row.anchorMin = new Vector2(0f, 1f);
         row.anchorMax = new Vector2(1f, 1f);
@@ -618,7 +697,7 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
         // graphics. Otherwise Unity's Button tint overrides the selected state.
         Image bg = row.gameObject.AddComponent<Image>();
         bg.raycastTarget = true; // the entire row is the XR/UI pointer target
-        legendRowBackgrounds[index] = bg;
+        legend.legendRowBackgrounds[index] = bg;
 
         Button button = row.gameObject.AddComponent<Button>();
         button.navigation = new Navigation { mode = Navigation.Mode.None };
@@ -644,9 +723,21 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
         colors.fadeDuration = .06f;
         button.colors = colors;
 
-        if (index == 0) button.onClick.AddListener(ToggleEciAxes);
-        else if (index == 1) button.onClick.AddListener(ToggleBodyAxes);
-        else button.onClick.AddListener(ToggleDirectionVectors);
+        // One callback for each mouse or tracked-device UI click. No separate
+        // raw trigger listener: a single press must not toggle twice.
+        button.onClick.AddListener(() =>
+        {
+            if (index == 0) ToggleEciAxes();
+            else if (index == 1) ToggleBodyAxes();
+            else ToggleDirectionVectors();
+            if (legend == vrLegend)
+            {
+                vrPanelClickCount++;
+                lastVRPanelClick = lastVectorKeyClick;
+                Debug.Log("EOSAT Vector Key VR panel: " + lastVRPanelClick +
+                    " (VR panel click " + vrPanelClickCount + ")", this);
+            }
+        });
 
         AddTMP(caption, row, new Vector2(6f, -1f), new Vector2(128f, 20f),
             index == 1 ? 10.3f : 11.3f, new Color(.86f,.93f,.97f), false);
@@ -732,17 +823,23 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
 
     private void UpdateLegendState()
     {
-        if (legendRoot == null) return;
+        UpdateLegendState(desktopLegend);
+        UpdateLegendState(vrLegend);
+    }
+
+    private void UpdateLegendState(Legend legend)
+    {
+        if (legend.legendRoot == null) return;
         int mask = (showEarthEciAxes ? 1 : 0) |
                    (showSpacecraftBodyAxes ? 2 : 0) |
                    ((showEarthDirection || showSunDirection) ? 4 : 0);
-        if (mask == lastLegendMask) return;
-        lastLegendMask = mask;
-        for (int i = 0; i < legendRowBackgrounds.Length; i++)
+        if (mask == legend.lastLegendMask) return;
+        legend.lastLegendMask = mask;
+        for (int i = 0; i < legend.legendRowBackgrounds.Length; i++)
         {
-            if (legendRowBackgrounds[i] == null) continue;
+            if (legend.legendRowBackgrounds[i] == null) continue;
             bool active = (mask & (1 << i)) != 0;
-            legendRowBackgrounds[i].color = active
+            legend.legendRowBackgrounds[i].color = active
                 ? new Color(.07f, .19f, .29f, .83f)
                 : new Color(.035f, .08f, .12f, .67f);
         }
@@ -793,7 +890,8 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (legendRoot != null) Destroy(legendRoot);
+        if (desktopLegend.legendRoot != null) Destroy(desktopLegend.legendRoot);
+        if (vrLegend.legendRoot != null) Destroy(vrLegend.legendRoot);
         if (materials != null) foreach (Material material in materials) if (material != null) Destroy(material);
         if (coneMesh != null) Destroy(coneMesh);
     }

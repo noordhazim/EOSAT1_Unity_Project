@@ -10375,6 +10375,8 @@ MonoBehaviour:
   showSunDirection: 1
   showLabels: 0
   showLegend: 1
+  existingHudCanvas: {fileID: 0}
+  vrHudCanvas: {fileID: 0}
   legendPlacement: 0
   eciAxisEndRadiusMultiplier: 1.15
   satelliteAxisLength: 0.38
@@ -10384,6 +10386,20 @@ MonoBehaviour:
   arrowheadLengthRatio: 0.22
   validTelemetryFrame: 0
   nadirToEarthAngleDeg: 0
+  dashboardContentOverride: {fileID: 0}
+  cameraCardOverride: {fileID: 0}
+  vrDashboardContentOverride: {fileID: 0}
+  vrCameraCardOverride: {fileID: 0}
+  sharesExistingHudRaycaster: 0
+  desktopLegendCreated: 0
+  vrLegendCreated: 0
+  vrLegendVisible: 0
+  vrHudRaycasterActive: 0
+  vrXRInputModuleActive: 0
+  vrPanelClickCount: 0
+  lastVRPanelClick: None
+  vectorKeyClickCount: 0
+  lastVectorKeyClick: None
 --- !u!4 &538822142
 Transform:
   m_ObjectHideFlags: 0
