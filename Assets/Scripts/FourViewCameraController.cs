@@ -52,6 +52,10 @@ public class FourViewCameraController : MonoBehaviour
     private View currentView = View.Earth;
     private float zoomScale = 1f;
 
+    public View CurrentView => currentView;
+    // Sun framing uses the nominal preset distance, independent of other views.
+    public float SunViewDistance => earthViewDistance;
+
     private float freeYaw;
     private float freePitch;
     private float freeDistance = 3f;
@@ -63,7 +67,7 @@ public class FourViewCameraController : MonoBehaviour
 
     void Update()
     {
-        if (satellite == null)
+        if (satellite == null || currentView == View.Sun)
             return;
 
         bool pointerOverUI =
@@ -125,6 +129,8 @@ public class FourViewCameraController : MonoBehaviour
 
     public void ZoomIn()
     {
+        if (currentView == View.Sun) return;
+
         if (currentView == View.Free)
         {
             freeDistance = Mathf.Clamp(
@@ -141,6 +147,8 @@ public class FourViewCameraController : MonoBehaviour
 
     public void ZoomOut()
     {
+        if (currentView == View.Sun) return;
+
         if (currentView == View.Free)
         {
             freeDistance = Mathf.Clamp(
@@ -203,6 +211,8 @@ public class FourViewCameraController : MonoBehaviour
 
     private void SetZoomScale(float newZoomScale)
     {
+        if (currentView == View.Sun) return;
+
         zoomScale = Mathf.Clamp(
             newZoomScale,
             minZoomScale,
@@ -242,6 +252,9 @@ public class FourViewCameraController : MonoBehaviour
 
     void LateUpdate()
     {
+        // Sun view is driven by the shared desktop/VR Sun component when available.
+        if (currentView == View.Sun && EOSATNoorSunView.Handles(this)) return;
+
         if (satellite == null || earth == null || xrOrigin == null)
             return;
 
@@ -275,7 +288,7 @@ public class FourViewCameraController : MonoBehaviour
         }
         else
         {
-            viewDistance = earthViewDistance * zoomScale;
+            viewDistance = currentView == View.Sun ? SunViewDistance : earthViewDistance * zoomScale;
         }
 
         Vector3 targetPosition;
