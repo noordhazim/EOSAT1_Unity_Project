@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -7,6 +8,7 @@ using UnityEngine.UI;
 /// Builds the Settings tab at runtime. Attach this to SatelliteUI (or another
 /// always-active UI object), then assign Settings Content and the scene objects.
 /// </summary>
+[DefaultExecutionOrder(32000)]
 public class SatelliteSettingsMenu : MonoBehaviour
 {
     [Header("Existing UI")]
@@ -48,6 +50,10 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private readonly Dictionary<string, System.Action<bool>> toggleSetters =
         new Dictionary<string, System.Action<bool>>();
     private bool built;
+    private string selectedContentName;
+    private RectTransform[] contentPanels;
+    private static readonly string[] ContentPanelNames =
+        { "DashboardContent", "SatelliteContent", "TelemetryContent", "SettingsContent" };
 
     private void Start()
     {
@@ -108,6 +114,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
         BuildMenu();
         ResetToDefaults();
         WireTabs();
+        CacheContentPanels();
+        ShowContent("DashboardContent");
     }
 
     private RectTransform CreateSettingsContent()
@@ -154,10 +162,34 @@ public class SatelliteSettingsMenu : MonoBehaviour
             return;
         }
 
-        button.onClick.AddListener(() => ShowContent(contentName));
+        // Let any existing click handlers finish first, then enforce one active
+        // page. This prevents SettingsContent from remaining visible behind the
+        // newly selected tab when another script also handles tab clicks.
+        button.onClick.AddListener(() => StartCoroutine(ShowContentAfterClick(contentName)));
+    }
+
+    private IEnumerator ShowContentAfterClick(string contentName)
+    {
+        yield return null;
+        ShowContent(contentName);
+    }
+
+    private void LateUpdate()
+    {
+        // Other UI scripts can reactivate their own panel during Update. Enforce
+        // the selected page after those handlers have finished for this frame.
+        if (!string.IsNullOrEmpty(selectedContentName))
+            ApplyContentVisibility(selectedContentName);
     }
 
     private void ShowContent(string contentName)
+    {
+        selectedContentName = contentName;
+        ApplyContentVisibility(contentName);
+        Debug.Log($"SatelliteSettingsMenu: switched to {contentName}.", this);
+    }
+
+    private void ApplyContentVisibility(string contentName)
     {
         Transform contentParent = settingsContent != null ? settingsContent.parent : null;
         if (contentParent == null)
@@ -166,14 +198,42 @@ public class SatelliteSettingsMenu : MonoBehaviour
             return;
         }
 
-        string[] names = { "DashboardContent", "SatelliteContent", "TelemetryContent", "SettingsContent" };
-        foreach (string name in names)
-        {
-            RectTransform panel = contentParent.Find(name) as RectTransform;
-            if (panel != null) panel.gameObject.SetActive(name == contentName);
-        }
+        if (contentPanels == null)
+            CacheContentPanels();
 
-        Debug.Log($"SatelliteSettingsMenu: switched to {contentName}.", this);
+        if (contentPanels == null) return;
+        foreach (RectTransform panel in contentPanels)
+        {
+            if (panel == null) continue;
+            bool isContentPanel = false;
+            foreach (string name in ContentPanelNames)
+                if (panel.name == name) { isContentPanel = true; break; }
+            if (!isContentPanel) continue;
+
+            bool shouldBeActive = panel.name == contentName;
+            if (panel.gameObject.activeSelf != shouldBeActive)
+                panel.gameObject.SetActive(shouldBeActive);
+        }
+    }
+
+    private void CacheContentPanels()
+    {
+        Transform contentParent = settingsContent != null ? settingsContent.parent : null;
+        if (contentParent == null) return;
+
+        List<RectTransform> found = new List<RectTransform>();
+        RectTransform[] descendants = contentParent.GetComponentsInChildren<RectTransform>(true);
+        foreach (RectTransform item in descendants)
+        {
+            if (item == null) continue;
+            foreach (string name in ContentPanelNames)
+            {
+                if (item.name != name) continue;
+                found.Add(item);
+                break;
+            }
+        }
+        contentPanels = found.ToArray();
     }
 
     // Public Unity Button hook in case the project's existing tab handler
