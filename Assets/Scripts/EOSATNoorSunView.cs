@@ -38,7 +38,12 @@ public sealed class EOSATNoorSunView : MonoBehaviour
     private readonly Vector3[] localHudCorners = new Vector3[4];
     private bool hasHudCorners;
     private Vector3 actualEyeOffset;
-    private static readonly float[] RangeFactors = { 1f, .8f, .65f, 1.12f, 1.3f, .52f };
+    // One fixed range for both cameras, latched on entry to Sun View.
+    // Never let a changing candidate score or rotating renderer resize the shot.
+    [SerializeField] private float lockedSunViewDistance;
+    private Vector3 previousDesktopOffset;
+    private Vector3 previousVrOffset;
+    private const float MaxOrbitDegreesPerSecond = 35f;
     private static readonly float[] ViewAngles = { 15f, 10f, 20f, 27f, 35f, 45f, 60f, 75f, 90f, 110f, 140f, 170f };
     private static readonly float[] SideAngles = { 0f, 45f, -45f, 90f, -90f, 135f, -135f, 180f };
     private Vector3 neutralEyeOffset;
@@ -95,7 +100,11 @@ public sealed class EOSATNoorSunView : MonoBehaviour
                 if (c.CompareTag("MainCamera")) break;
             }
         }
-        if (newRig != rig || newTracked != trackedCamera) neutralEyeKnown = false;
+        if (newRig != rig || newTracked != trackedCamera)
+        {
+            neutralEyeKnown = false;
+            previousVrOffset = Vector3.zero;
+        }
         rig = newRig;
         trackedCamera = newTracked;
         vrHud = null;
@@ -115,7 +124,11 @@ public sealed class EOSATNoorSunView : MonoBehaviour
                 if (c.name == "Main Camera" || c.CompareTag("MainCamera")) { candidate = c; break; }
             }
         }
-        if (candidate != desktopCamera && cameraFovSaved) RestoreDesktop();
+        if (candidate != desktopCamera)
+        {
+            if (cameraFovSaved) RestoreDesktop();
+            previousDesktopOffset = Vector3.zero;
+        }
         desktopCamera = candidate;
     }
 
@@ -206,12 +219,18 @@ public sealed class EOSATNoorSunView : MonoBehaviour
         if (!Finite(dir) || dir.sqrMagnitude < .001f) dir = sun != null ? sun.position - satellite.position : Vector3.zero;
         if (!Finite(dir) || dir.sqrMagnitude < .001f) return;
         dir.Normalize();
-        if (!SunViewActive) neutralEyeKnown = false;
-        SunViewActive = true;
         float reach = SpacecraftRadius();
-        // Fixed nominal range based on the model size, independent of user zoom.
-        // Search only nearby positions; never move across the globe to frame the Sun.
-        float distance = Mathf.Max(1.25f, minimumBehindDistance, reach * 5.8f);
+        if (!SunViewActive || lockedSunViewDistance <= 0f)
+        {
+            neutralEyeKnown = false;
+            previousDesktopOffset = Vector3.zero;
+            previousVrOffset = Vector3.zero;
+            // Same nominal framing as the working nearby-spacecraft update.
+            // The range is sampled once, not recalculated as attitude changes.
+            lockedSunViewDistance = Mathf.Max(1.25f, minimumBehindDistance, reach * 5.8f);
+        }
+        SunViewActive = true;
+        float distance = lockedSunViewDistance;
         Vector3 up = Vector3.ProjectOnPlane(Vector3.up, dir);
         if (up.sqrMagnitude < .001f) up = Vector3.ProjectOnPlane(Vector3.forward, dir);
         up.Normalize();
@@ -228,7 +247,7 @@ public sealed class EOSATNoorSunView : MonoBehaviour
             CaptureHudCorners();
             actualEyeOffset = rig.InverseTransformPoint(trackedCamera.transform.position);
             Quaternion rotation;
-            Vector3 pos = FramedEye(dir, up, distance, reach, shell, trackedCamera.nearClipPlane, true, out rotation);
+            Vector3 pos = FramedEye(dir, up, distance, reach, shell, trackedCamera.nearClipPlane, true, ref previousVrOffset, out rotation);
             Vector3 offset = Vector3.Scale(neutralEyeOffset, rig.lossyScale);
             rig.SetPositionAndRotation(pos - rotation * offset, rotation);
             // Never write the tracked camera's transform, FOV, or controller poses.
@@ -246,7 +265,7 @@ public sealed class EOSATNoorSunView : MonoBehaviour
                 cameraFovSaved = true;
             }
             Quaternion rotation;
-            Vector3 pos = FramedEye(dir, up, distance, reach, shell, desktopCamera.nearClipPlane, false, out rotation);
+            Vector3 pos = FramedEye(dir, up, distance, reach, shell, desktopCamera.nearClipPlane, false, ref previousDesktopOffset, out rotation);
             desktopCamera.transform.SetPositionAndRotation(pos, rotation);
             desktopCamera.fieldOfView = sunFov;
             blocked |= EarthBetween(pos, dir, shell) || BodyBetween(pos, satellite.position, shell);
@@ -357,76 +376,112 @@ public sealed class EOSATNoorSunView : MonoBehaviour
                !BodyBetween(eye, satellite.position, shell + .05f);
     }
 
+    // Evaluate a unit direction on the fixed-radius sphere around the satellite.
+    // No candidate may change range. The actual tracked eye remains free to move.
+    private bool EvaluateEye(Vector3 offset, Vector3 dir, Vector3 up, float distance,
+                             float reach, float shell, float near, bool vr,
+                             out Quaternion look, out float score)
+    {
+        Vector3 eye = satellite.position + offset.normalized * distance;
+        look = Quaternion.identity;
+        score = float.PositiveInfinity;
+        if (distance <= reach + near || !SameSideAndVisible(eye, shell)) return false;
+        float apparent, separation, sunAngle;
+        look = FrameBoth(eye, dir, up, reach, out apparent, out separation, out sunAngle);
+        if (!HasClearance(eye, look, shell, near, vr)) return false;
+        if (vr && rig != null)
+        {
+            Vector3 actual = eye + look * Vector3.Scale(actualEyeOffset - neutralEyeOffset, rig.lossyScale);
+            if (!SameSideAndVisible(actual, shell) ||
+                (actual - satellite.position).magnitude <= reach + near) return false;
+        }
+        float edge = Vector3.Angle(look * Vector3.forward, satellite.position - eye) + apparent;
+        float overlap = Mathf.Max(0f, apparent + 3f - separation);
+        float angle = Vector3.Angle(-dir, offset);
+        score = Mathf.Abs(separation - 15f) * .35f +
+            Mathf.Max(0f, edge - 22f) * 35f + Mathf.Max(0f, sunAngle - 19f) * 25f +
+            overlap * 12f + sunAngle * .65f + Mathf.Max(0f, angle - 50f) * .4f +
+            (1f - Vector3.Dot(offset.normalized, up)) * .7f;
+        return true;
+    }
+
     private Vector3 FramedEye(Vector3 dir, Vector3 up, float distance, float reach, float shell,
-                              float near, bool vr, out Quaternion rotation)
+                              float near, bool vr, ref Vector3 previousOffset, out Quaternion rotation)
     {
         Vector3 center = satellite.position;
-        float bestScore = float.PositiveInfinity;
-        Vector3 bestEye = center;
-        Quaternion bestRotation = Quaternion.identity;
-        bool found = false;
-        // Include the Earth-outward tangent in the search basis. This supplies
-        // nearby solutions at the day/night boundary without a distant detour.
         Vector3 radial = earth != null ? (center - earth.position).normalized : up;
+        if (radial.sqrMagnitude < .001f) radial = up;
         Vector3 tangent = Vector3.ProjectOnPlane(radial, dir);
         if (tangent.sqrMagnitude < .001f) tangent = up;
         tangent.Normalize();
-        float minimumRange = Mathf.Max(reach + near + .15f, reach * 2.8f);
-        foreach (float factor in RangeFactors)
+        bool hasPrevious = previousOffset.sqrMagnitude > .5f;
+        Vector3 previous = hasPrevious ? previousOffset.normalized : Vector3.zero;
+        Vector3 best = radial;
+        float bestScore = float.PositiveInfinity;
+        Quaternion bestRotation = Quaternion.identity;
+        Quaternion look;
+        float score;
+        bool found = false;
+
+        // Keep a valid existing angle unless another is genuinely better.
+        if (hasPrevious && EvaluateEye(previous, dir, up, distance, reach, shell, near, vr, out look, out score))
         {
-            float range = Mathf.Max(minimumRange, distance * factor);
-            foreach (float angle in ViewAngles)
+            best = previous;
+            bestScore = score - .8f; // modest hysteresis against switching between near-equal poses
+            bestRotation = look;
+            found = true;
+        }
+        // Only angular candidates: the radius stays exactly the same for all of them.
+        foreach (float angle in ViewAngles)
+        {
+            float radians = angle * Mathf.Deg2Rad;
+            foreach (float azimuth in SideAngles)
             {
-                float radians = angle * Mathf.Deg2Rad;
-                float along = -Mathf.Cos(radians) * range;
-                float lateral = Mathf.Sin(radians) * range;
-                foreach (float azimuth in SideAngles)
-                {
-                    Vector3 side = Quaternion.AngleAxis(azimuth, dir) * tangent;
-                    Vector3 eye = center + dir * along + side * lateral;
-                    if (!SameSideAndVisible(eye, shell)) continue;
-                    float apparent, separation, sunAngle;
-                    Quaternion look = FrameBoth(eye, dir, up, reach, out apparent, out separation, out sunAngle);
-                    if (!HasClearance(eye, look, shell, near, vr)) continue;
-                    // Also reject a pose that would hide the craft at the actual tracked eye.
-                    if (vr && rig != null)
-                    {
-                        Vector3 actual = eye + look * Vector3.Scale(actualEyeOffset - neutralEyeOffset, rig.lossyScale);
-                        if (!SameSideAndVisible(actual, shell) || (actual - center).magnitude <= reach + near) continue;
-                    }
-                    float edge = Vector3.Angle(look * Vector3.forward, center - eye) + apparent;
-                    float overlap = Mathf.Max(0f, apparent + 3f - separation);
-                    float score = Mathf.Abs(apparent - 9f) * 2.8f + Mathf.Abs(separation - 15f) * .35f +
-                        Mathf.Max(0f, edge - 22f) * 35f + Mathf.Max(0f, sunAngle - 19f) * 25f +
-                        overlap * 12f + sunAngle * .65f + Mathf.Abs(Mathf.Log(factor)) * 3f +
-                        Mathf.Max(0f, angle - 50f) * .4f + (1f - Vector3.Dot(side, up)) * .7f;
-                    if (score >= bestScore) continue;
-                    bestScore = score; bestEye = eye; bestRotation = look; found = true;
-                    if (score < 2f) { rotation = bestRotation; return bestEye; }
-                }
+                Vector3 side = Quaternion.AngleAxis(azimuth, dir) * tangent;
+                Vector3 offset = (-Mathf.Cos(radians) * dir + Mathf.Sin(radians) * side).normalized;
+                if (!EvaluateEye(offset, dir, up, distance, reach, shell, near, vr, out look, out score)) continue;
+                if (hasPrevious) score += Vector3.Angle(previous, offset) * .04f;
+                if (score >= bestScore) continue;
+                best = offset; bestScore = score; bestRotation = look; found = true;
             }
+        }
+        // The exact Earth-outward direction is also a candidate, not just a coarse grid point.
+        if (EvaluateEye(radial, dir, up, distance, reach, shell, near, vr, out look, out score))
+        {
+            if (hasPrevious) score += Vector3.Angle(previous, radial) * .04f;
+            if (score < bestScore) { best = radial; bestScore = score; bestRotation = look; found = true; }
+        }
+        if (found && hasPrevious)
+        {
+            // Interpolate the angle, not the position. A linear position blend would
+            // travel through the sphere and create a new apparent zoom effect.
+            float step = MaxOrbitDegreesPerSecond * Mathf.Deg2Rad * Mathf.Min(Time.unscaledDeltaTime, .1f);
+            Vector3 smooth = Vector3.RotateTowards(previous, best, step, 0f).normalized;
+            if (EvaluateEye(smooth, dir, up, distance, reach, shell, near, vr, out look, out score))
+            {
+                best = smooth; bestRotation = look;
+            }
+            else if (EvaluateEye(previous, dir, up, distance, reach, shell, near, vr, out look, out score))
+            {
+                best = previous; bestRotation = look;
+            }
+            // If neither the intermediate nor previous pose is safe, use the best
+            // safe candidate immediately. Earth clearance takes priority over smoothing.
         }
         if (!found)
         {
-            // A rare extreme head/HUD configuration may make the near-Sun pose
-            // impossible. Use a nearby Earth-outward view aimed at the craft;
-            // never choose an eye on the opposite hemisphere to recover the Sun.
-            Vector3 outward = radial.sqrMagnitude > .001f ? radial : up;
-            float range = Mathf.Max(minimumRange, distance);
-            bestEye = center + outward * range;
-            for (int i = 0; i < 12; i++)
-            {
-                Vector3 aim = (center - bestEye).normalized;
-                Vector3 safeUp = Vector3.ProjectOnPlane(up, aim);
-                if (safeUp.sqrMagnitude < .001f) safeUp = Vector3.ProjectOnPlane(Vector3.right, aim);
-                if (safeUp.sqrMagnitude < .001f) safeUp = Vector3.ProjectOnPlane(Vector3.forward, aim);
-                bestRotation = Quaternion.LookRotation(aim, safeUp.normalized);
-                if (HasClearance(bestEye, bestRotation, shell, near, vr)) break;
-                if (i < 11) bestEye += outward * .25f;
-            }
+            // No feasible Sun-facing pose at this radius (e.g. extreme tracked head
+            // motion): stay on the near side at the SAME radius and frame the craft.
+            // The existing orbit presentation's late HUD guard may apply its minimal
+            // safety translation if this pose still cannot clear the Earth.
+            best = radial;
+            float apparent, separation, sunAngle;
+            bestRotation = FrameBoth(center + best * distance, dir, up, reach,
+                out apparent, out separation, out sunAngle);
         }
+        previousOffset = best.normalized;
         rotation = bestRotation;
-        return bestEye;
+        return center + previousOffset * distance;
     }
 
     private bool BodyBetween(Vector3 eye, Vector3 target, float shell)
@@ -475,6 +530,9 @@ public sealed class EOSATNoorSunView : MonoBehaviour
     {
         SunViewActive = false;
         neutralEyeKnown = false;
+        lockedSunViewDistance = 0f;
+        previousDesktopOffset = Vector3.zero;
+        previousVrOffset = Vector3.zero;
         SetGhost(false);
         RestoreDesktop();
     }
