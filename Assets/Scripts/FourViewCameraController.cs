@@ -163,6 +163,29 @@ public class FourViewCameraController : MonoBehaviour
         }
     }
 
+    [Header("Controller Zoom")]
+    [Min(0.1f)] public float controllerZoomMultiplier = 5f;
+
+    /// <summary>Continuous zoom from a controller axis: +1 zooms in, -1 zooms out.</summary>
+    public void ApplyControllerZoom(float input, float deltaTime)
+    {
+        if (currentView == View.Sun || Mathf.Abs(input) < 0.01f)
+            return;
+
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance - input * freeZoomSpeed * deltaTime,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale - input * zoomStep * controllerZoomMultiplier * deltaTime);
+        }
+    }
+
     private void SetView(View view)
     {
         if (view == View.Free && currentView != View.Free)

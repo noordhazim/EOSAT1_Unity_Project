@@ -46,6 +46,11 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private Image vignetteImage;
     private readonly List<TMP_Text> appTexts = new List<TMP_Text>();
     private readonly List<float> initialFontSizes = new List<float>();
+    private readonly List<float> initialMinFontSizes = new List<float>();
+    private readonly List<float> initialMaxFontSizes = new List<float>();
+    private readonly List<bool> initialAutoSizingStates = new List<bool>();
+    private readonly List<Text> legacyAppTexts = new List<Text>();
+    private readonly List<float> initialLegacyFontSizes = new List<float>();
     private readonly List<Material> earthMaterials = new List<Material>();
     private readonly Dictionary<string, System.Action<bool>> toggleSetters =
         new Dictionary<string, System.Action<bool>>();
@@ -249,12 +254,31 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
     private void CacheAppText()
     {
-        TMP_Text[] allTexts = GetComponentsInChildren<TMP_Text>(true);
-        foreach (TMP_Text text in allTexts)
+        // Use the whole UI canvas as the search root. The settings component
+        // can be attached to a nested object, while Dashboard and camera-view
+        // labels may live elsewhere under the same canvas.
+        Transform searchRoot = uiCanvas != null ? uiCanvas.transform : transform;
+
+        TMP_Text[] allTmpTexts = searchRoot.GetComponentsInChildren<TMP_Text>(true);
+        foreach (TMP_Text text in allTmpTexts)
         {
             if (text == null || text.transform.IsChildOf(settingsContent)) continue;
             appTexts.Add(text);
             initialFontSizes.Add(text.fontSize);
+            initialMinFontSizes.Add(text.fontSizeMin);
+            initialMaxFontSizes.Add(text.fontSizeMax);
+            initialAutoSizingStates.Add(text.enableAutoSizing);
+        }
+
+        // Some older panels (notably Dashboard camera-view buttons) use the
+        // legacy uGUI Text component instead of TextMeshPro. Include those too
+        // so the global size setting affects every page consistently.
+        Text[] allLegacyTexts = searchRoot.GetComponentsInChildren<Text>(true);
+        foreach (Text text in allLegacyTexts)
+        {
+            if (text == null || text.transform.IsChildOf(settingsContent)) continue;
+            legacyAppTexts.Add(text);
+            initialLegacyFontSizes.Add(text.fontSize);
         }
     }
 
@@ -309,6 +333,9 @@ public class SatelliteSettingsMenu : MonoBehaviour
         scroll.viewport = viewport;
         scroll.content = content;
 
+        AddSectionLabel(content, "CONTROLS");
+        AddButton(content, "Controller controls", OpenControllerHelp, CardColor, TextColor, 40f);
+
         AddSectionLabel(content, "EARTH");
         AddSliderCard(content, "Earth size", "1.0×", 0.6f, 1.5f, defaultEarthScale,
             value =>
@@ -338,6 +365,15 @@ public class SatelliteSettingsMenu : MonoBehaviour
         AddButton(content, "Reset to defaults", ResetToDefaults, CardColor, TextColor, 38f);
 
         BuildVignette();
+    }
+
+    private void OpenControllerHelp()
+    {
+        VRFeatureControls controls = FindFirstObjectByType<VRFeatureControls>();
+        if (controls != null)
+            controls.ShowControlsHelp();
+        else
+            Debug.LogWarning("SatelliteSettingsMenu: VRFeatureControls is not present in the scene.", this);
     }
 
     private void AddSectionLabel(Transform parent, string title)
@@ -507,8 +543,28 @@ public class SatelliteSettingsMenu : MonoBehaviour
         float[] factors = { 0.9f, 1f, 1.1f };
         for (int i = 0; i < appTexts.Count && i < initialFontSizes.Count; i++)
         {
-            if (appTexts[i] != null)
-                appTexts[i].fontSize = initialFontSizes[i] * factors[textSizeChoice];
+            TMP_Text text = appTexts[i];
+            if (text == null) continue;
+
+            float factor = factors[textSizeChoice];
+            text.fontSize = initialFontSizes[i] * factor;
+
+            // Auto-sized TMP labels calculate their rendered size from the
+            // min/max range, so scaling only fontSize has no visible effect.
+            if (i < initialAutoSizingStates.Count && initialAutoSizingStates[i])
+            {
+                if (i < initialMinFontSizes.Count)
+                    text.fontSizeMin = initialMinFontSizes[i] * factor;
+                if (i < initialMaxFontSizes.Count)
+                    text.fontSizeMax = initialMaxFontSizes[i] * factor;
+            }
+        }
+
+        for (int i = 0; i < legacyAppTexts.Count && i < initialLegacyFontSizes.Count; i++)
+        {
+            if (legacyAppTexts[i] != null)
+                legacyAppTexts[i].fontSize = Mathf.RoundToInt(
+                    initialLegacyFontSizes[i] * factors[textSizeChoice]);
         }
 
         Transform choices = settingsContent.Find("GeneratedSettingsMenu/Viewport/SettingsList/TextSizeCard/Choices");
@@ -706,9 +762,12 @@ public class SatelliteSettingsMenu : MonoBehaviour
         return Resources.GetBuiltinResource<Sprite>("UI/Skin/UISprite.psd");
     }
 
-    private static RectTransform FindRectTransform(string objectName)
+    private RectTransform FindRectTransform(string objectName)
     {
-        RectTransform[] rects = FindObjectsByType<RectTransform>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        // UI panels must be found inside this SatelliteUI instance. A scene-wide
+        // search returns the desktop canvas first when a second VR canvas exists,
+        // leaving the VR tabs connected to the desktop content.
+        RectTransform[] rects = GetComponentsInChildren<RectTransform>(true);
         foreach (RectTransform rect in rects)
             if (rect.name == objectName) return rect;
         return null;
