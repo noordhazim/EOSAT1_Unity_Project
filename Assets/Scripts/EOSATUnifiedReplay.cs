@@ -507,6 +507,8 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         if (gap > 20f || jump)
             p = Vector3.Lerp(p0, p1, t);
 
+        // Keep the nominal display path independent of the simulated altitude fault.
+        Vector3 nominalPhysical = p;
         if (warningSystem != null && warningSystem.isActiveAndEnabled)
         {
             p = warningSystem.ApplyTest(p, visualEarthRadius, radiusKm, ref reportedAltitude);
@@ -540,9 +542,15 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         if (satellite != null)
         {
             Vector3 earthOrigin = earth != null ? earth.position : Vector3.zero;
-            satellite.SetPositionAndRotation(
-                earthOrigin + (presentation != null ? presentation.ToVisualRadial(p) : p),
-                q);
+            Vector3 visual = p;
+            if (presentation != null)
+            {
+                // Map the nominal sample through the clearance floor FIRST. Otherwise
+                // both the nominal and faulty altitude can clamp to the same radius.
+                visual = presentation.ToVisualRadial(nominalPhysical) +
+                    (p - nominalPhysical) * EOSATOrbitPresentation.AltitudeExaggeration;
+            }
+            satellite.SetPositionAndRotation(earthOrigin + visual, q);
         }
 
         if (earth != null && rotateEarthFromGmst && originalEarthRotationStored)
@@ -634,6 +642,21 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
                 origin + (presentation != null ? presentation.ToVisualRadial(p) : p));
         }
 
+        return true;
+    }
+
+    // Ground track is derived from the same immutable source frames as replay.
+    // No previously visited positions survive a rewind, seek, or loop.
+    public bool TryGetGroundTrack(List<Vector2> coordinates)
+    {
+        if (coordinates == null || !HasFrame || frames.Count == 0) return false;
+        coordinates.Clear();
+        foreach (State frame in frames)
+        {
+            if (frame.met_s > CurrentMET) break;
+            coordinates.Add(new Vector2(frame.orbit.lon_deg, frame.orbit.lat_deg));
+        }
+        coordinates.Add(new Vector2(Longitude, Latitude));
         return true;
     }
 

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
+[DefaultExecutionOrder(2500)]
 [RequireComponent(typeof(CanvasRenderer))]
 public class FlightPathTrail : MaskableGraphic
 {
@@ -14,6 +15,19 @@ public class FlightPathTrail : MaskableGraphic
     [SerializeField] private Color trailColor = new Color(0f, 0.9f, 1f, 0.95f);
 
     private readonly List<Vector2> points = new List<Vector2>();
+    private readonly List<Vector2> coordinates = new List<Vector2>();
+    private EOSATUnifiedReplay replay;
+    private double lastMET = double.NaN;
+    private float nextRefresh;
+    private Rect lastBounds;
+    private bool replayMode;
+
+    protected override void OnEnable()
+    {
+        base.OnEnable();
+        lastMET = double.NaN;
+        nextRefresh = 0f;
+    }
 
     protected override void Awake()
     {
@@ -23,6 +37,40 @@ public class FlightPathTrail : MaskableGraphic
 
     private void LateUpdate()
     {
+        if (replay == null || !replay.isActiveAndEnabled)
+            replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+        if (replay != null && replay.HasFrame)
+        {
+            Rect mapBounds = rectTransform.rect;
+            if (mapBounds.width <= .1f || mapBounds.height <= .1f) return;
+            // The uploaded scene places both marker and trail under FlightPathCard.
+            // Match the binder's equirectangular projection, including longitude wrap.
+            Vector2 current = MapPoint(new Vector2(replay.Longitude, replay.Latitude), mapBounds);
+            if (marker != null)
+                marker.position = rectTransform.TransformPoint(new Vector3(current.x, current.y, 0f));
+            double met = replay.CurrentMET;
+            bool rewind = double.IsNaN(lastMET) || met < lastMET;
+            if (replayMode && !rewind && mapBounds == lastBounds &&
+                (met == lastMET || Time.unscaledTime < nextRefresh)) return;
+            if (!replay.TryGetGroundTrack(coordinates)) return;
+            replayMode = true;
+            lastMET = met;
+            lastBounds = mapBounds;
+            nextRefresh = Time.unscaledTime + .08f;
+            points.Clear();
+            int capacity = Mathf.Clamp(maxPoints, 2, 2000);
+            int first = Mathf.Max(0, coordinates.Count - capacity);
+            for (int i = first; i < coordinates.Count; i++)
+            {
+                Vector2 mapped = MapPoint(coordinates[i], mapBounds);
+                if (points.Count == 0 || i == coordinates.Count - 1 ||
+                    Vector2.Distance(points[points.Count - 1], mapped) >= minPointSpacing)
+                    points.Add(mapped);
+            }
+            SetVerticesDirty();
+            return;
+        }
+        if (replayMode) { replayMode = false; points.Clear(); SetVerticesDirty(); }
         if (marker == null) return;
 
         Vector3 local = rectTransform.InverseTransformPoint(marker.position);
@@ -45,6 +93,13 @@ public class FlightPathTrail : MaskableGraphic
         SetVerticesDirty();
     }
 
+    private static Vector2 MapPoint(Vector2 lonLat, Rect bounds)
+    {
+        float u = Mathf.Repeat((lonLat.x + 180f) / 360f, 1f);
+        float v = Mathf.Clamp01((lonLat.y + 90f) / 180f);
+        return new Vector2(bounds.xMin + bounds.width * u, bounds.yMin + bounds.height * v);
+    }
+
     protected override void OnPopulateMesh(VertexHelper vh)
     {
         vh.Clear();
@@ -59,6 +114,7 @@ public class FlightPathTrail : MaskableGraphic
 
         for (int i = 1; i < points.Count; i++)
         {
+            if (vh.currentVertCount >= 65000) break;
             Vector2 a = points[i - 1];
             Vector2 b = points[i];
 
@@ -76,7 +132,7 @@ public class FlightPathTrail : MaskableGraphic
             Vector2 direction = delta / segmentLength;
             float cursor = 0f;
 
-            while (cursor < segmentLength)
+            while (cursor < segmentLength && vh.currentVertCount < 65000)
             {
                 float phase = (distanceAlongPath + cursor) % period;
 

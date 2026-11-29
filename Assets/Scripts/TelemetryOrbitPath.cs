@@ -27,6 +27,18 @@ public class TelemetryOrbitPath : MonoBehaviour
     private int drawnRevision = -1;
     private Vector3 drawnOrigin;
     private bool usingOfficialReplay;
+    public bool IsVisible { get; private set; } = true;
+
+    public void SetVisible(bool visible)
+    {
+        IsVisible = visible;
+        foreach (GameObject dash in dashObjects)
+        {
+            if (dash == null) continue;
+            LineRenderer line = dash.GetComponent<LineRenderer>();
+            if (line != null) line.enabled = visible;
+        }
+    }
 
     private void Start()
     {
@@ -163,6 +175,7 @@ public class TelemetryOrbitPath : MonoBehaviour
             dashObjects.Add(dash);
 
             LineRenderer line = dash.AddComponent<LineRenderer>();
+            line.enabled = IsVisible;
             line.useWorldSpace = true;
             line.alignment = LineAlignment.View;
             line.sharedMaterial = lineMaterial;

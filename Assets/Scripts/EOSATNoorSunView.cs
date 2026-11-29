@@ -38,9 +38,10 @@ public sealed class EOSATNoorSunView : MonoBehaviour
     private readonly Vector3[] localHudCorners = new Vector3[4];
     private bool hasHudCorners;
     private Vector3 actualEyeOffset;
-    // One fixed range for both cameras, latched on entry to Sun View.
+    // One base range for both cameras, latched on entry to Sun View.
     // Never let a changing candidate score or rotating renderer resize the shot.
     [SerializeField] private float lockedSunViewDistance;
+    private float currentSunRange;
     private Vector3 previousDesktopOffset;
     private Vector3 previousVrOffset;
     private const float MaxOrbitDegreesPerSecond = 35f;
@@ -228,9 +229,16 @@ public sealed class EOSATNoorSunView : MonoBehaviour
             // Same nominal framing as the working nearby-spacecraft update.
             // The range is sampled once, not recalculated as attitude changes.
             lockedSunViewDistance = Mathf.Max(1.25f, minimumBehindDistance, reach * 5.8f);
+            currentSunRange = lockedSunViewDistance * (controller != null ? controller.SunZoomScale : 1.25f);
         }
         SunViewActive = true;
-        float distance = lockedSunViewDistance;
+        // Range only changes in response to the operator, never to rotating bounds
+        // or the choice of angular candidate. Smooth the requested zoom.
+        float targetRange = lockedSunViewDistance * (controller != null ? controller.SunZoomScale : 1.25f);
+        currentSunRange = Mathf.Lerp(currentSunRange, targetRange,
+            1f - Mathf.Exp(-5f * Time.unscaledDeltaTime));
+        if (Mathf.Abs(currentSunRange - targetRange) < .001f) currentSunRange = targetRange;
+        float distance = currentSunRange;
         Vector3 up = Vector3.ProjectOnPlane(Vector3.up, dir);
         if (up.sqrMagnitude < .001f) up = Vector3.ProjectOnPlane(Vector3.forward, dir);
         up.Normalize();
@@ -376,7 +384,7 @@ public sealed class EOSATNoorSunView : MonoBehaviour
                !BodyBetween(eye, satellite.position, shell + .05f);
     }
 
-    // Evaluate a unit direction on the fixed-radius sphere around the satellite.
+    // Evaluate a unit direction on the current user-selected radius around the satellite.
     // No candidate may change range. The actual tracked eye remains free to move.
     private bool EvaluateEye(Vector3 offset, Vector3 dir, Vector3 up, float distance,
                              float reach, float shell, float near, bool vr,
@@ -531,6 +539,7 @@ public sealed class EOSATNoorSunView : MonoBehaviour
         SunViewActive = false;
         neutralEyeKnown = false;
         lockedSunViewDistance = 0f;
+        currentSunRange = 0f;
         previousDesktopOffset = Vector3.zero;
         previousVrOffset = Vector3.zero;
         SetGhost(false);

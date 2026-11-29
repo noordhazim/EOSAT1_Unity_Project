@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -28,6 +28,7 @@ public sealed class EOSATWarningSystem : MonoBehaviour
     [SerializeField] private int successfulHapticImpulses;
     [SerializeField] private int testButtonClicks;
     private EOSATUnifiedReplay replay;
+    private EOSATWarningBackground background;
     private string recordingWarning = "";
     private string orbitWarning = "";
     private string nominalOrbitWarning = "";
@@ -52,15 +53,17 @@ public sealed class EOSATWarningSystem : MonoBehaviour
         public TMP_Text buttonText;
         public CanvasGroup warningGroup;
         public TMP_Text warningTitle, warningText;
-        public GameObject flashRoot;
-        public Image flashImage;
-        public Camera flashCamera;
     }
-    private static readonly Color Navy = new Color(.025f, .10f, .15f, .97f);
-    private static readonly Color Red = new Color(.58f, .045f, .06f, .97f);
+    private static readonly Color Navy = new Color(.025f, .10f, .15f, 1f);
+    private static readonly Color Red = new Color(.58f, .045f, .06f, 1f);
     private static readonly Color White = new Color(.95f, .97f, 1f);
     public bool IsTestActive => testRequested || testBlend > .0001f;
-    public void Initialize(EOSATUnifiedReplay source) { replay = source; }
+    public void Initialize(EOSATUnifiedReplay source)
+    {
+        replay = source;
+        background = GetComponent<EOSATWarningBackground>();
+        if (background == null) background = gameObject.AddComponent<EOSATWarningBackground>();
+    }
 
     public void ReportRecordingIssue(string message) { recordingWarning = message ?? ""; }
 
@@ -162,11 +165,11 @@ public sealed class EOSATWarningSystem : MonoBehaviour
         if (replay == null || !replay.isActiveAndEnabled)
         {
             pulsesRemaining = 0;
+            if (background != null) background.SetAlpha(0f);
             flashStarted = -100f;
             foreach (Hud hud in huds)
             {
                 if (hud.root != null) hud.root.gameObject.SetActive(false);
-                if (hud.flashRoot != null) hud.flashRoot.SetActive(false);
             }
             return;
         }
@@ -214,6 +217,7 @@ public sealed class EOSATWarningSystem : MonoBehaviour
         float attack = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(phase / .10f));
         float decay = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((.85f - phase) / .65f));
         float flashAlpha = !alert || age < 0f || phase >= .85f ? 0f : .18f * Mathf.Min(attack, decay);
+        if (background != null) background.SetAlpha(flashAlpha);
         foreach (Hud hud in huds)
         {
             if (hud.root == null) continue;
@@ -227,106 +231,12 @@ public sealed class EOSATWarningSystem : MonoBehaviour
             // No lingering test banner on reset. A genuine warning stays visible.
             hud.warningGroup.alpha = alert ? Mathf.MoveTowards(hud.warningGroup.alpha, 1f, Time.unscaledDeltaTime * 5f) : 0f;
             hud.warningGroup.gameObject.SetActive(alert);
-            UpdateFlash(hud, flashAlpha);
+            // No full-screen UI overlay: it obscured the spacecraft and panels.
+            // Background is depth-tested behind the 3D objects; the existing card
+            // remains in the foreground and gives an additional readable cue.
+            Image card = hud.warningGroup.GetComponent<Image>();
+            if (card != null) card.color = Color.Lerp(Red, new Color(.78f,.12f,.14f,1f), flashAlpha / .18f);
         }
-    }
-
-    private static Camera FindVrCamera(Canvas canvas)
-    {
-        // The VR dashboard lives below XR Origin. Prefer the actual tracked camera,
-        // not the desktop Main Camera sometimes assigned as the Canvas event camera.
-        for (Transform parent = canvas.transform.parent; parent != null; parent = parent.parent)
-        {
-            if (!parent.name.StartsWith("XR Origin", System.StringComparison.OrdinalIgnoreCase)) continue;
-            Camera fallback = null;
-            foreach (Camera camera in parent.GetComponentsInChildren<Camera>(true))
-            {
-                if (!camera.isActiveAndEnabled) continue;
-                if (camera.stereoEnabled) return camera;
-                if (fallback == null) fallback = camera;
-            }
-            if (fallback != null) return fallback;
-            break;
-        }
-        Camera eventCamera = canvas.worldCamera;
-        return eventCamera != null && eventCamera.isActiveAndEnabled && eventCamera.stereoEnabled ? eventCamera : null;
-    }
-
-    private void UpdateFlash(Hud hud, float alpha)
-    {
-        if (alpha <= 0f || hud.canvas == null || !hud.canvas.isActiveAndEnabled)
-        {
-            if (hud.flashRoot != null) hud.flashRoot.SetActive(false);
-            return;
-        }
-        bool vr = hud.canvas.name == "SatelliteUI_VR" && hud.canvas.renderMode == RenderMode.WorldSpace;
-        Camera camera = vr ? FindVrCamera(hud.canvas) : null;
-        if (hud.flashRoot == null || hud.flashCamera != camera)
-        {
-            DestroyFlash(hud);
-            hud.flashCamera = camera;
-            if (camera != null)
-            {
-                // A head-tracked, near-camera world-space Canvas covers both eyes.
-                // It is purely visual: no raycaster, collider or input handler is added.
-                GameObject plane = new GameObject("EOSAT Warning Flash (VR runtime)", typeof(RectTransform), typeof(Canvas));
-                plane.layer = hud.canvas.gameObject.layer;
-                RectTransform rect = plane.GetComponent<RectTransform>();
-                rect.SetParent(camera.transform, false);
-                rect.pivot = new Vector2(.5f,.5f);
-                rect.sizeDelta = new Vector2(1000f,1000f);
-                Canvas overlay = plane.GetComponent<Canvas>();
-                overlay.renderMode = RenderMode.WorldSpace;
-                overlay.worldCamera = camera;
-                overlay.sortingLayerID = hud.canvas.sortingLayerID;
-                overlay.overrideSorting = true;
-                overlay.sortingOrder = 30000;
-                hud.flashRoot = plane;
-                hud.flashImage = MakeFlashImage(rect);
-            }
-            else
-            {
-                // Desktop screen tint, or dashboard-only fallback if the XR camera isn't available.
-                hud.flashImage = MakeFlashImage((RectTransform)hud.canvas.transform);
-                hud.flashRoot = hud.flashImage.gameObject;
-                hud.flashRoot.transform.SetAsFirstSibling();
-            }
-        }
-        if (hud.flashCamera != null)
-        {
-            float distance = Mathf.Max(.30f, hud.flashCamera.nearClipPlane + .06f);
-            Transform plane = hud.flashRoot.transform;
-            plane.localPosition = new Vector3(0f,0f,distance);
-            plane.localRotation = Quaternion.identity;
-            // Oversized relative to the view frustum to cover both stereo eye offsets.
-            plane.localScale = Vector3.one * (distance * 6f / 1000f);
-        }
-        hud.flashImage.color = new Color(1f,.23f,.23f,alpha);
-        hud.flashRoot.SetActive(true);
-    }
-
-    private static Image MakeFlashImage(RectTransform parent)
-    {
-        RectTransform rect = MakeRect("EOSAT Warning Flash (runtime)", parent,
-            Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-        rect.offsetMin = Vector2.zero;
-        rect.offsetMax = Vector2.zero;
-        Image image = rect.gameObject.AddComponent<Image>();
-        image.raycastTarget = false;
-        image.color = Color.clear;
-        return image;
-    }
-
-    private void DestroyFlash(Hud hud)
-    {
-        if (hud.flashRoot != null)
-        {
-            hud.flashRoot.SetActive(false);
-            Destroy(hud.flashRoot);
-        }
-        hud.flashRoot = null;
-        hud.flashImage = null;
-        hud.flashCamera = null;
     }
 
     private void Pulse(XRNode node)
@@ -345,7 +255,6 @@ public sealed class EOSATWarningSystem : MonoBehaviour
         for (int i = huds.Count - 1; i >= 0; i--)
         {
             if (huds[i].canvas != null && huds[i].root != null) continue;
-            DestroyFlash(huds[i]);
             huds.RemoveAt(i);
         }
         // Include the inactive VR canvas: it can be enabled after desktop startup.
@@ -415,6 +324,7 @@ public sealed class EOSATWarningSystem : MonoBehaviour
     private void OnDisable()
     {
         pulsesRemaining = 0;
+        if (background != null) background.SetAlpha(0f);
         flashStarted = -100f;
         lastAlertKey = "";
         testRequested = false;
@@ -424,15 +334,14 @@ public sealed class EOSATWarningSystem : MonoBehaviour
         foreach (Hud h in huds)
         {
             if (h.root != null) h.root.gameObject.SetActive(false);
-            if (h.flashRoot != null) h.flashRoot.SetActive(false);
         }
     }
     private void OnEnable() { foreach (Hud h in huds) if (h.root != null) h.root.gameObject.SetActive(true); }
     private void OnDestroy()
     {
+        if (background != null) background.SetAlpha(0f);
         foreach (Hud h in huds)
         {
-            DestroyFlash(h);
             if (h.root != null) Destroy(h.root.gameObject);
         }
     }

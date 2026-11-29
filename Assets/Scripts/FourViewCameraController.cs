@@ -53,8 +53,14 @@ public class FourViewCameraController : MonoBehaviour
     private float zoomScale = 1f;
 
     public View CurrentView => currentView;
-    // Sun framing uses the nominal preset distance, independent of other views.
-    public float SunViewDistance => earthViewDistance;
+    // Sun view has its own user-controlled zoom; no changes to the other presets.
+    private float sunZoomScale = 1.25f;
+    public float SunZoomScale => sunZoomScale;
+    public float SunViewDistance => earthViewDistance * sunZoomScale;
+    private void AdjustSunZoom(float change)
+    {
+        sunZoomScale = Mathf.Clamp(sunZoomScale + change, 1.25f, 3.5f);
+    }
 
     private float freeYaw;
     private float freePitch;
@@ -67,12 +73,19 @@ public class FourViewCameraController : MonoBehaviour
 
     void Update()
     {
-        if (satellite == null || currentView == View.Sun)
+        if (satellite == null)
             return;
 
         bool pointerOverUI =
             EventSystem.current != null &&
             EventSystem.current.IsPointerOverGameObject();
+
+        if (currentView == View.Sun)
+        {
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > .01f && !pointerOverUI) AdjustSunZoom(-scroll * zoomStep);
+            return;
+        }
 
         if (currentView == View.Free)
         {
@@ -124,12 +137,13 @@ public class FourViewCameraController : MonoBehaviour
     public void ResetView()
     {
         zoomScale = 1f;
+        sunZoomScale = 1.25f;
         SetView(View.Earth);
     }
 
     public void ZoomIn()
     {
-        if (currentView == View.Sun) return;
+        if (currentView == View.Sun) { AdjustSunZoom(-zoomStep); return; }
 
         if (currentView == View.Free)
         {
@@ -147,7 +161,7 @@ public class FourViewCameraController : MonoBehaviour
 
     public void ZoomOut()
     {
-        if (currentView == View.Sun) return;
+        if (currentView == View.Sun) { AdjustSunZoom(zoomStep); return; }
 
         if (currentView == View.Free)
         {
@@ -169,8 +183,12 @@ public class FourViewCameraController : MonoBehaviour
     /// <summary>Continuous zoom from a controller axis: +1 zooms in, -1 zooms out.</summary>
     public void ApplyControllerZoom(float input, float deltaTime)
     {
-        if (currentView == View.Sun || Mathf.Abs(input) < 0.01f)
+        if (Mathf.Abs(input) < 0.01f) return;
+        if (currentView == View.Sun)
+        {
+            AdjustSunZoom(-input * zoomStep * controllerZoomMultiplier * deltaTime);
             return;
+        }
 
         if (currentView == View.Free)
         {

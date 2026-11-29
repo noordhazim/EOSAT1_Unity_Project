@@ -102,7 +102,7 @@ public sealed class VRFeatureControls : MonoBehaviour
         card.anchorMax = new Vector2(0.5f, 0.5f);
         card.pivot = new Vector2(0.5f, 0.5f);
         card.anchoredPosition = Vector2.zero;
-        card.sizeDelta = new Vector2(620f, 390f);
+        card.sizeDelta = new Vector2(620f, 430f);
 
         Image cardImage = card.gameObject.AddComponent<Image>();
         cardImage.color = new Color(0.035f, 0.105f, 0.16f, 1f);
@@ -126,7 +126,7 @@ public sealed class VRFeatureControls : MonoBehaviour
         TMP_Text body = CreateText(
             "Instructions",
             card,
-            "LEFT CONTROLLER\\nX  Hide or show the side menu\\n\\nRIGHT CONTROLLER\\nStick up / down  Zoom in / out\\n\\nLAPTOP PREVIEW\\nM  Toggle menu     + / −  Zoom",
+            "LEFT CONTROLLER\nX  Hide or show the side menu\nY  Hide or show the entire HUD\n\nRIGHT CONTROLLER\nStick up / down  Zoom in / out\n\nLAPTOP PREVIEW\nM  Side menu    H  Full HUD    + / −  Zoom",
             21f,
             new Color(0.88f, 0.94f, 0.98f, 1f)
         );

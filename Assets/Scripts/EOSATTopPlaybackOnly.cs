@@ -31,7 +31,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
     private float refreshAt;
     private bool hasPlayableSource;
 
-    private static readonly Color Back = C("000B15", .96f);
+    private static readonly Color Back = C("000B15", 1f);
     private static readonly Color ButtonBack = C("10283C");
     private static readonly Color ActiveBack = C("003C49");
     private static readonly Color Cyan = C("00D7ED");

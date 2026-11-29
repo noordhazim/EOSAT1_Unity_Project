@@ -24,7 +24,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
     [Header("Defaults")]
     [SerializeField, Range(0.6f, 1.5f)] private float defaultEarthScale = 1f;
     [SerializeField, Range(0f, 80f)] private float defaultTransparencyPercent = 0f;
-    [SerializeField] private bool defaultCloudsOn = true;
+    [SerializeField, HideInInspector] private bool defaultCloudsOn = true;
     [SerializeField] private bool defaultAtmosphereOn = true;
     [SerializeField] private bool defaultVignetteOn = true;
 
@@ -39,7 +39,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private Vector3 earthInitialScale;
     private Vector3 cloudsInitialScale;
     private Vector3 atmosphereInitialScale;
-    private bool cloudsOn;
+    private bool orbitPathOn = true;
+    private bool syncingOrbitToggle;
     private bool atmosphereOn;
     private bool vignetteOn;
     private int textSizeChoice = 2;
@@ -185,6 +186,17 @@ public class SatelliteSettingsMenu : MonoBehaviour
         // the selected page after those handlers have finished for this frame.
         if (!string.IsNullOrEmpty(selectedContentName))
             ApplyContentVisibility(selectedContentName);
+        // Keep the two HUD instances in agreement if a second canvas is used.
+        if (settingsContent != null && settingsContent.gameObject.activeInHierarchy)
+        {
+            TelemetryOrbitPath path = FindFirstObjectByType<TelemetryOrbitPath>();
+            if (path != null && path.IsVisible != orbitPathOn)
+            {
+                syncingOrbitToggle = true;
+                SetToggleValue("OrbitpathToggle", path.IsVisible);
+                syncingOrbitToggle = false;
+            }
+        }
     }
 
     private void ShowContent(string contentName)
@@ -335,6 +347,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
         AddSectionLabel(content, "CONTROLS");
         AddButton(content, "Controller controls", OpenControllerHelp, CardColor, TextColor, 40f);
+        if (EOSATHeadsetHud.IsHeadsetCanvas(uiCanvas))
+            AddButton(content, "Hide full HUD (Y / H)", EOSATHeadsetHud.HideHud, CardColor, TextColor, 40f);
 
         AddSectionLabel(content, "EARTH");
         AddSliderCard(content, "Earth size", "1.0×", 0.6f, 1.5f, defaultEarthScale,
@@ -344,11 +358,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
             }, value => value.ToString("F1") + "×");
         AddSliderCard(content, "Earth transparency", "0%", 0f, 80f, defaultTransparencyPercent,
             SetEarthTransparency, value => Mathf.RoundToInt(value) + "%");
-        AddToggleCard(content, "Cloud layer", defaultCloudsOn, value =>
-        {
-            cloudsOn = value;
-            if (cloudLayer != null) cloudLayer.SetActive(value);
-        });
+        AddToggleCard(content, "Orbit path", true, SetOrbitPathVisible);
         AddToggleCard(content, "Atmosphere glow", defaultAtmosphereOn, value =>
         {
             atmosphereOn = value;
@@ -381,14 +391,14 @@ public class SatelliteSettingsMenu : MonoBehaviour
         TMP_Text label = CreateText("Section_" + title, parent, title, 12f, MutedColor);
         label.fontStyle = FontStyles.Bold;
         LayoutElement layout = label.gameObject.AddComponent<LayoutElement>();
-        layout.preferredHeight = 18f;
+        layout.preferredHeight = 23f;
     }
 
     private void AddSliderCard(Transform parent, string title, string initialValue,
         float min, float max, float initial, UnityEngine.Events.UnityAction<float> changed,
         System.Func<float, string> format)
     {
-        RectTransform card = CreateCard(parent, title.Replace(" ", "") + "Card", 58f);
+        RectTransform card = CreateCard(parent, title.Replace(" ", "") + "Card", 66f);
         VerticalLayoutGroup vertical = card.gameObject.AddComponent<VerticalLayoutGroup>();
         vertical.padding = new RectOffset(10, 10, 7, 6);
         vertical.spacing = 3f;
@@ -398,7 +408,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
         vertical.childForceExpandHeight = false;
 
         RectTransform heading = CreateRect("Heading", card);
-        heading.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
+        heading.gameObject.AddComponent<LayoutElement>().preferredHeight = 25f;
         HorizontalLayoutGroup row = heading.gameObject.AddComponent<HorizontalLayoutGroup>();
         row.childControlWidth = true;
         row.childControlHeight = true;
@@ -466,7 +476,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private void AddToggleCard(Transform parent, string title, bool initial,
         UnityEngine.Events.UnityAction<bool> changed)
     {
-        RectTransform card = CreateCard(parent, title.Replace(" ", "") + "Toggle", 36f);
+        RectTransform card = CreateCard(parent, title.Replace(" ", "") + "Toggle", 43f);
         HorizontalLayoutGroup row = card.gameObject.AddComponent<HorizontalLayoutGroup>();
         row.padding = new RectOffset(10, 10, 4, 4);
         row.childControlWidth = true;
@@ -480,8 +490,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
             initial ? new Color(CyanColor.r, CyanColor.g, CyanColor.b, 0.20f) : TrackColor,
             initial ? CyanColor : MutedColor, 27f);
         LayoutElement buttonLayout = toggle.gameObject.AddComponent<LayoutElement>();
-        buttonLayout.preferredWidth = 46f;
-        buttonLayout.minWidth = 46f;
+        buttonLayout.preferredWidth = 56f;
+        buttonLayout.minWidth = 56f;
         bool state = initial;
         string key = title.Replace(" ", "") + "Toggle";
         System.Action<bool> setState = value =>
@@ -506,7 +516,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
     private void AddTextSizeCard(Transform parent)
     {
-        RectTransform card = CreateCard(parent, "TextSizeCard", 72f);
+        RectTransform card = CreateCard(parent, "TextSizeCard", 81f);
         VerticalLayoutGroup vertical = card.gameObject.AddComponent<VerticalLayoutGroup>();
         vertical.padding = new RectOffset(10, 10, 7, 7);
         vertical.spacing = 5f;
@@ -515,10 +525,10 @@ public class SatelliteSettingsMenu : MonoBehaviour
         vertical.childForceExpandWidth = true;
         vertical.childForceExpandHeight = false;
         TMP_Text label = CreateText("Title", card, "Text size", 13f, TextColor);
-        label.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
+        label.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
 
         RectTransform buttons = CreateRect("Choices", card);
-        buttons.gameObject.AddComponent<LayoutElement>().preferredHeight = 34f;
+        buttons.gameObject.AddComponent<LayoutElement>().preferredHeight = 37f;
         HorizontalLayoutGroup row = buttons.gameObject.AddComponent<HorizontalLayoutGroup>();
         row.spacing = 6f;
         row.childControlWidth = true;
@@ -547,24 +557,22 @@ public class SatelliteSettingsMenu : MonoBehaviour
             if (text == null) continue;
 
             float factor = factors[textSizeChoice];
-            text.fontSize = initialFontSizes[i] * factor;
-
-            // Auto-sized TMP labels calculate their rendered size from the
-            // min/max range, so scaling only fontSize has no visible effect.
-            if (i < initialAutoSizingStates.Count && initialAutoSizingStates[i])
-            {
-                if (i < initialMinFontSizes.Count)
-                    text.fontSizeMin = initialMinFontSizes[i] * factor;
-                if (i < initialMaxFontSizes.Count)
-                    text.fontSizeMax = initialMaxFontSizes[i] * factor;
-            }
+            // Preserve the selected original size as the upper limit. Only
+            // labels that need more room will render smaller.
+            bool wasAuto = i < initialAutoSizingStates.Count && initialAutoSizingStates[i];
+            float requested = initialFontSizes[i] * factor;
+            float limit = wasAuto && i < initialMaxFontSizes.Count
+                ? initialMaxFontSizes[i] * factor : requested;
+            float minimum = wasAuto && i < initialMinFontSizes.Count
+                ? initialMinFontSizes[i] * factor : requested;
+            EOSATLabelFit.ApplyTMP(text, requested, limit, minimum);
         }
 
         for (int i = 0; i < legacyAppTexts.Count && i < initialLegacyFontSizes.Count; i++)
         {
             if (legacyAppTexts[i] != null)
-                legacyAppTexts[i].fontSize = Mathf.RoundToInt(
-                    initialLegacyFontSizes[i] * factors[textSizeChoice]);
+                EOSATLabelFit.ApplyLegacy(legacyAppTexts[i], Mathf.RoundToInt(
+                    initialLegacyFontSizes[i] * factors[textSizeChoice]));
         }
 
         Transform choices = settingsContent.Find("GeneratedSettingsMenu/Viewport/SettingsList/TextSizeCard/Choices");
@@ -661,10 +669,10 @@ public class SatelliteSettingsMenu : MonoBehaviour
     public void ResetToDefaults()
     {
         ApplyEarthScale(defaultEarthScale);
-        cloudsOn = defaultCloudsOn;
+        orbitPathOn = true;
         atmosphereOn = defaultAtmosphereOn;
         vignetteOn = defaultVignetteOn;
-        if (cloudLayer != null) cloudLayer.SetActive(cloudsOn);
+        if (cloudLayer != null) cloudLayer.SetActive(false);
         if (atmosphereGlow != null) atmosphereGlow.SetActive(atmosphereOn);
         if (vignetteImage != null) vignetteImage.gameObject.SetActive(vignetteOn);
         SetEarthTransparency(defaultTransparencyPercent);
@@ -673,9 +681,17 @@ public class SatelliteSettingsMenu : MonoBehaviour
         // Reflect default values in the generated controls.
         SetSliderValue("EarthsizeCard", defaultEarthScale);
         SetSliderValue("EarthtransparencyCard", defaultTransparencyPercent);
-        SetToggleValue("CloudlayerToggle", defaultCloudsOn);
+        SetToggleValue("OrbitpathToggle", true);
         SetToggleValue("AtmosphereglowToggle", defaultAtmosphereOn);
         SetToggleValue("ComfortvignetteToggle", defaultVignetteOn);
+    }
+
+    private void SetOrbitPathVisible(bool value)
+    {
+        orbitPathOn = value;
+        if (syncingOrbitToggle) return;
+        foreach (TelemetryOrbitPath path in FindObjectsByType<TelemetryOrbitPath>(FindObjectsSortMode.None))
+            path.SetVisible(value);
     }
 
     private void SetSliderValue(string cardName, float value)
@@ -735,7 +751,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
         RectTransform rect = CreateRect(name, parent);
         TMP_Text text = rect.gameObject.AddComponent<TextMeshProUGUI>();
         text.text = value;
-        text.fontSize = size;
+        text.fontSize = size < 13f ? 15f : 17f;
         text.color = color;
         text.alignment = TextAlignmentOptions.MidlineLeft;
         text.raycastTarget = false;
