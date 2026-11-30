@@ -1,15 +1,17 @@
 using System.Collections;
 using UnityEngine;
 
-// Original non-spatial background audio. No scene or HUD changes.
+// Use the manually created BackgroundMusic source if it exists. Only manage EOSAT audio.
 [DisallowMultipleComponent]
 public sealed class EOSATBackgroundAmbience : MonoBehaviour
 {
     private static EOSATBackgroundAmbience active;
-    private AudioSource source;
+    private AudioSource ambience, warning;
     private AudioListener fallback;
-    private const string ClipPath = "EOSATAudio/DeepSpaceAmbience";
-    private float nextListenerCheck;
+    private EOSATWarningSystem warningSystem;
+    private float nextCheck;
+    private const float AmbienceVolume = .32f;
+    private const float WarningVolume = .30f;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics() { active = null; }
@@ -25,67 +27,98 @@ public sealed class EOSATBackgroundAmbience : MonoBehaviour
 
     private IEnumerator Start()
     {
-        // Wait for scene setup rather than assuming replay exists at bootstrap.
-        while (FindFirstObjectByType<EOSATUnifiedReplay>(FindObjectsInactive.Include) == null)
-            yield return new WaitForSecondsRealtime(.5f);
-        AudioClip clip = Resources.Load<AudioClip>(ClipPath);
-        if (clip == null)
+        while (FindFirstObjectByType<EOSATUnifiedReplay>() == null) yield return null;
+        // Wait for the scene's AudioSources to initialize.
+        yield return null;
+        AudioClip cabin = Resources.Load<AudioClip>("EOSATAudio/SpaceCabinAmbience");
+        AudioClip alarm = Resources.Load<AudioClip>("EOSATAudio/WarningChime");
+        if (cabin == null || alarm == null)
+            Debug.LogError("EOSAT audio: missing SpaceCabinAmbience or WarningChime in Resources/EOSATAudio.");
+        if (cabin != null)
         {
-            Debug.LogError("EOSAT ambience: missing Resources/" + ClipPath);
-            yield break;
+            // Prefer the manual source already confirmed audible on the user's setup.
+            AudioSource[] sources = FindObjectsByType<AudioSource>(FindObjectsSortMode.None);
+            foreach (AudioSource item in sources)
+                if (item.gameObject.name == "BackgroundMusic" && item.isActiveAndEnabled)
+                { ambience = item; break; }
+            if (ambience == null)
+                foreach (AudioSource item in sources)
+                    if (IsEOSATAmbience(item) && item.isActiveAndEnabled)
+                    { ambience = item; break; }
+            if (ambience == null) ambience = gameObject.AddComponent<AudioSource>();
+            foreach (AudioSource item in sources)
+            {
+                if (item == ambience || !IsEOSATAmbience(item)) continue;
+                item.Stop();
+                item.playOnAwake = false;
+            }
+            Configure(ambience, cabin, AmbienceVolume);
         }
-        if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
-        float deadline = Time.realtimeSinceStartup + 10f;
-        while (clip.loadState == AudioDataLoadState.Loading && Time.realtimeSinceStartup < deadline)
-            yield return null;
-        if (clip.loadState != AudioDataLoadState.Loaded)
+        if (alarm != null)
         {
-            Debug.LogError("EOSAT ambience: clip not loaded: " + clip.loadState);
-            yield break;
+            warning = gameObject.AddComponent<AudioSource>();
+            Configure(warning, alarm, WarningVolume);
         }
-        source = gameObject.AddComponent<AudioSource>();
+        EnsureListener();
+        if (ambience != null) ambience.Play();
+        Debug.Log("EOSAT audio: quieter space ambience and warning chime ready; manual BackgroundMusic reused if present.");
+    }
+
+    private static bool IsEOSATAmbience(AudioSource source)
+    {
+        if (source == null) return false;
+        if (source.gameObject.name == "BackgroundMusic") return true;
+        if (source.clip == null) return false;
+        string name = source.clip.name;
+        return name == "EOSAT_Deep_Space_Ambience" || name == "DeepSpaceAmbience" || name == "SpaceCabinAmbience";
+    }
+
+    private static void Configure(AudioSource source, AudioClip clip, float volume)
+    {
+        source.Stop();
         source.playOnAwake = false;
         source.clip = clip;
         source.loop = true;
         source.spatialBlend = 0f;
-        source.volume = .85f;
+        source.volume = volume;
         source.mute = false;
         source.pitch = 1f;
         source.dopplerLevel = 0f;
         source.priority = 32;
         source.ignoreListenerPause = true;
-        EnsureListener();
-        source.Play();
-        yield return new WaitForSecondsRealtime(1f);
-        Debug.Log("EOSAT ambience: playing=" + source.isPlaying +
-            ", clip=" + clip.name + ", volume=" + source.volume +
-            ", listener volume=" + AudioListener.volume +
-            ", output sample rate=" + AudioSettings.outputSampleRate +
-            ". If silent, check Game view Mute Audio and Windows output device.");
     }
 
     private void Update()
     {
-        if (source == null || Time.unscaledTime < nextListenerCheck) return;
-        nextListenerCheck = Time.unscaledTime + .5f;
-        EnsureListener();
+        if (Time.unscaledTime >= nextCheck)
+        {
+            nextCheck = Time.unscaledTime + .5f;
+            if (ambience != null || warning != null) EnsureListener();
+            if (warningSystem == null) warningSystem = FindFirstObjectByType<EOSATWarningSystem>();
+        }
+        // The explicit Test Warning System mode owns the sound, not the pulse phase.
+        // Restore Normal Orbit clears the test, and the loop stops immediately.
+        bool test = warningSystem != null && warningSystem.isActiveAndEnabled && warningSystem.IsTestActive;
+        if (warning != null)
+        {
+            if (test && !warning.isPlaying) warning.Play();
+            else if (!test && warning.isPlaying) warning.Stop();
+        }
     }
 
     private void EnsureListener()
     {
         bool external = false;
         foreach (AudioListener listener in FindObjectsByType<AudioListener>(FindObjectsSortMode.None))
-        {
             if (listener != fallback && listener.isActiveAndEnabled) { external = true; break; }
-        }
-        // Existing enabled listeners always take priority. Never change their settings.
-        if (!external && fallback == null)
-        {
-            fallback = gameObject.AddComponent<AudioListener>();
-            Debug.Log("EOSAT ambience: enabled temporary listener (no active scene listener).");
-        }
+        if (!external && fallback == null) fallback = gameObject.AddComponent<AudioListener>();
         if (fallback != null) fallback.enabled = !external;
     }
 
-    private void OnDestroy() { if (active == this) active = null; }
+    private void OnDestroy()
+    {
+        if (ambience != null) ambience.Stop();
+        if (warning != null) warning.Stop();
+        if (active == this) active = null;
+    }
 }

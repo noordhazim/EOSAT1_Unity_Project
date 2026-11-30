@@ -57,6 +57,17 @@ public class VRLinkClient : MonoBehaviour
     public float kmPerUnit = 100f;
 
     public StateFrame Latest { get; private set; }
+    public float LastReceivedRealtime { get; private set; } = -999f;
+    private EOSATUnifiedReplay replay;
+    private StateFrame pendingFrame;
+    public bool IsPlaybackPaused
+    {
+        get
+        {
+            if (replay == null) replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+            return replay != null && replay.isActiveAndEnabled && replay.HasFrame && replay.IsPaused;
+        }
+    }
 
     readonly ConcurrentQueue<string> _lines = new ConcurrentQueue<string>();
     Thread _thread;
@@ -116,10 +127,22 @@ public class VRLinkClient : MonoBehaviour
         }
         if (newest != null)
         {
-            Latest = newest;
+            pendingFrame = newest;
+            LastReceivedRealtime = Time.unscaledTime;
             _lastFrameTime = Time.time;
             _lastSeq = newest.seq;
-            Apply(newest);
+        }
+        // Keep the socket and status acknowledgements live while the HUD is paused.
+        // Hold only the newest pending packet: never replay a backlog on resume.
+        if (IsPlaybackPaused)
+        {
+            if (Latest == null && pendingFrame != null) Latest = pendingFrame;
+        }
+        else if (pendingFrame != null)
+        {
+            Latest = pendingFrame;
+            pendingFrame = null;
+            Apply(Latest);
         }
         if (sendStatus && Time.time >= _nextReply)
         {

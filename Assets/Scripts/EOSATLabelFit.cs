@@ -30,24 +30,93 @@ public sealed class EOSATLabelFit : MonoBehaviour
             RectTransform orbit = page.Find("OrbitDataCard") as RectTransform;
             RectTransform flight = page.Find("FlightStateCard") as RectTransform;
             if (mode == null || orbit == null || flight == null) continue;
-            // The supplied scene uses top-anchored cards, with spare room below
-            // the last card. Keep the original x positions, width and spacing.
+            // Original panel is 372 x 660. Use its spare width and bottom room.
+            float width = Mathf.Min(340f, page.rect.width - 24f);
+            if (width < 280f) continue;
+            foreach (RectTransform card in new[] { mode, orbit, flight })
+                card.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
             RectTransform status = mode.Find("Text (TMP)") as RectTransform;
             RectTransform feed = mode.Find("CSVReplayButton") as RectTransform;
             RectTransform orbitLabel = orbit.Find("Text (TMP)") as RectTransform;
             RectTransform flightLabel = flight.Find("Text (TMP)") as RectTransform;
-            if (status != null) status.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 32f);
-            if (feed != null) feed.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal,
-                Mathf.Max(feed.rect.width, mode.rect.width - 24f));
-            if (orbitLabel != null) orbitLabel.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical,
-                Mathf.Max(orbitLabel.rect.height, orbit.rect.height - 24f));
-            // Fit the last card to the existing menu; leave a bottom margin.
+            ResizeLabel(status, width - 24f, 32f, 18f);
+            if (feed != null) feed.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width - 24f);
+            ResizeLabel(orbitLabel, width - 24f, orbit.rect.height - 24f, 22f);
             float available = page.rect.height + flight.anchoredPosition.y - 16f;
-            float height = Mathf.Max(flight.rect.height, Mathf.Min(280f, available));
+            float height = Mathf.Max(flight.rect.height, available);
             flight.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
-            if (flightLabel != null) flightLabel.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height - 24f);
+            ResizeLabel(flightLabel, width - 24f, height - 24f, 20f);
             adjustedTelemetry.Add(page);
         }
+    }
+
+    private static void ResizeLabel(RectTransform rect, float width, float height, float size)
+    {
+        if (rect == null) return;
+        rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, width);
+        rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, height);
+        TMP_Text text = rect.GetComponent<TMP_Text>();
+        if (text != null) FitSpecific(text, size, false, Vector4.zero);
+    }
+
+    private static void FitSpecific(TMP_Text text, float size, bool singleLine, Vector4 margin)
+    {
+        text.margin = margin;
+        text.fontSize = size;
+        text.fontSizeMin = Mathf.Max(7f, size * .55f);
+        text.fontSizeMax = size;
+        text.enableAutoSizing = true;
+        text.textWrappingMode = singleLine ? TextWrappingModes.NoWrap : TextWrappingModes.Normal;
+        text.overflowMode = TextOverflowModes.Ellipsis;
+        handledTMP.Add(text);
+    }
+
+    private static bool ApplyTargeted(TMP_Text text)
+    {
+        Transform parent = text.transform.parent;
+        if (parent == null) return false;
+        string name = parent.name;
+        if (name == "PayloadButton" || name == "SolarPanelsButton")
+        {
+            FitSpecific(text, 20f, true, new Vector4(7f, 2f, 7f, 2f));
+            return true;
+        }
+        if (name == "TabDashboard" || name == "TabSatellite" || name == "TabTelemetry" || name == "TabSettings")
+        {
+            FitSpecific(text, 16f, true, new Vector4(3f, 2f, 3f, 2f));
+            return true;
+        }
+        if (name == "OrbitDataCard" || name == "FlightStateCard" || name == "TelemetryModeCard")
+        {
+            FitSpecific(text, name == "OrbitDataCard" ? 22f : name == "FlightStateCard" ? 20f : 18f, false, Vector4.zero);
+            return true;
+        }
+        if (name.StartsWith("Vector group - "))
+        {
+            if (text.name.StartsWith("Text - "))
+            {
+                float rowWidth = ((RectTransform)parent).rect.width;
+                // Leave at least 122 units for the coloured axis/direction keys.
+                text.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal,
+                    Mathf.Clamp(rowWidth - 140f, 90f, 160f));
+                FitSpecific(text, 13.5f, true, Vector4.zero);
+                return true;
+            }
+            if (text.name.StartsWith("Key - "))
+            {
+                bool word = text.text == "Earth" || text.text == "Sun";
+                text.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal,
+                    text.text == "Earth" ? 47f : text.text == "Sun" ? 32f : 19f);
+                FitSpecific(text, word ? 14.5f : 16f, true, Vector4.zero);
+                return true;
+            }
+        }
+        if (name == "EOSAT_VectorKey (Dashboard runtime)" && text.text == "VECTOR KEY")
+        {
+            FitSpecific(text, 18f, true, Vector4.zero);
+            return true;
+        }
+        return false;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -88,6 +157,7 @@ public sealed class EOSATLabelFit : MonoBehaviour
     public static void ApplyTMP(TMP_Text text, float requested, float limit, float originalMin)
     {
         if (text == null) return;
+        if (ApplyTargeted(text)) return;
         if (InTelemetry(text.transform))
         {
             requested *= 1.25f;

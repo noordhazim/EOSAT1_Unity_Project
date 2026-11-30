@@ -41,7 +41,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private Vector3 atmosphereInitialScale;
     private bool orbitPathOn = true;
     private bool syncingOrbitToggle;
-    private bool atmosphereOn;
     private bool vignetteOn;
     private int textSizeChoice = 2;
     private Image vignetteImage;
@@ -334,7 +333,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
         VerticalLayoutGroup list = content.gameObject.AddComponent<VerticalLayoutGroup>();
         // Leave room for the four tab buttons above the generated settings list.
         list.padding = new RectOffset(12, 12, 68, 12);
-        list.spacing = 8f;
+        list.spacing = 7f;
         list.childControlWidth = true;
         list.childControlHeight = true;
         list.childForceExpandWidth = true;
@@ -359,11 +358,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
         AddSliderCard(content, "Earth transparency", "0%", 0f, 80f, defaultTransparencyPercent,
             SetEarthTransparency, value => Mathf.RoundToInt(value) + "%");
         AddToggleCard(content, "Orbit path", true, SetOrbitPathVisible);
-        AddToggleCard(content, "Atmosphere glow", defaultAtmosphereOn, value =>
-        {
-            atmosphereOn = value;
-            if (atmosphereGlow != null) atmosphereGlow.SetActive(value);
-        });
 
         AddSectionLabel(content, "COMFORT AND READABILITY");
         AddTextSizeCard(content);
@@ -670,10 +664,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
     {
         ApplyEarthScale(defaultEarthScale);
         orbitPathOn = true;
-        atmosphereOn = defaultAtmosphereOn;
         vignetteOn = defaultVignetteOn;
         if (cloudLayer != null) cloudLayer.SetActive(false);
-        if (atmosphereGlow != null) atmosphereGlow.SetActive(atmosphereOn);
         if (vignetteImage != null) vignetteImage.gameObject.SetActive(vignetteOn);
         SetEarthTransparency(defaultTransparencyPercent);
         SetTextSize(2);
@@ -682,7 +674,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
         SetSliderValue("EarthsizeCard", defaultEarthScale);
         SetSliderValue("EarthtransparencyCard", defaultTransparencyPercent);
         SetToggleValue("OrbitpathToggle", true);
-        SetToggleValue("AtmosphereglowToggle", defaultAtmosphereOn);
         SetToggleValue("ComfortvignetteToggle", defaultVignetteOn);
     }
 

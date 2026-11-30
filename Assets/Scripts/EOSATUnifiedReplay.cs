@@ -58,6 +58,11 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     public string MissionPhase { get; private set; } = "";
     public string SpacecraftMode { get; private set; } = "";
     public string AocsMode { get; private set; } = "";
+    // Additional fields for the telemetry panel: same sample/time selection as the 3D replay.
+    public int CurrentSampleSequence { get; private set; }
+    public string PointingMode { get; private set; } = "UNKNOWN";
+    public float BodyRateDegS { get; private set; } = float.NaN;
+    public float SunFraction { get; private set; }
     public string SimTimestamp { get; private set; } = "";
     public string AntennaState { get; private set; } = "UNKNOWN";
     public string WingPyState { get; private set; } = "UNKNOWN";
@@ -111,7 +116,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     [Serializable]
     private sealed class Attitude
     {
-        public float[] q_body_to_eci;
+        public float[] q_body_to_eci, rate_body_deg_s;
         public string aocs_mode, pointing;
     }
 
@@ -586,6 +591,11 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         Latitude = Mathf.Lerp(a.orbit.lat_deg, b.orbit.lat_deg, t);
         Longitude = Mathf.LerpAngle(a.orbit.lon_deg, b.orbit.lon_deg, t);
         InEclipse = d.sun.in_eclipse;
+        CurrentSampleSequence = d.seq;
+        PointingMode = d.attitude != null ? (d.attitude.pointing ?? "UNKNOWN") : "UNKNOWN";
+        BodyRateDegS = d.attitude != null && HasFinite(d.attitude.rate_body_deg_s, 3)
+            ? Eci(d.attitude.rate_body_deg_s).magnitude : float.NaN;
+        SunFraction = Mathf.Clamp01(d.sun.sun_fraction);
         GroundContact = d.mission != null && d.mission.in_contact;
         GroundStation = d.mission != null ? (d.mission.ground_station ?? "") : "";
         MissionPhase = d.mission != null ? (d.mission.phase ?? "") : "";
