@@ -10,8 +10,8 @@ public sealed class EOSATBackgroundAmbience : MonoBehaviour
     private AudioListener fallback;
     private EOSATWarningSystem warningSystem;
     private float nextCheck;
-    private const float AmbienceVolume = .32f;
-    private const float WarningVolume = .30f;
+    private const float AmbienceVolume = .55f;
+    private const float WarningVolume = .24f;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics() { active = null; }
@@ -61,7 +61,7 @@ public sealed class EOSATBackgroundAmbience : MonoBehaviour
         }
         EnsureListener();
         if (ambience != null) ambience.Play();
-        Debug.Log("EOSAT audio: quieter space ambience and warning chime ready; manual BackgroundMusic reused if present.");
+        Debug.Log("EOSAT audio: rebalanced space ambience and warning chime ready; manual BackgroundMusic reused if present.");
     }
 
     private static bool IsEOSATAmbience(AudioSource source)

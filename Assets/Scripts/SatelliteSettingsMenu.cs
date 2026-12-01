@@ -327,6 +327,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
         scroll.horizontal = false;
         scroll.vertical = true;
         scroll.movementType = ScrollRect.MovementType.Clamped;
+        // Do not let a previous scroll gesture move buttons during a new press.
+        scroll.inertia = false;
         scroll.scrollSensitivity = 30f;
 
         RectTransform viewport = CreateRect("Viewport", root);
@@ -870,7 +872,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
         image.color = background;
         image.sprite = BuiltinUISprite();
         image.type = Image.Type.Sliced;
-        Button button = rect.gameObject.AddComponent<Button>();
+        Button button = rect.gameObject.AddComponent<EOSATSettingsButton>();
         button.targetGraphic = image;
         ColorBlock colors = button.colors;
         colors.normalColor = background;
