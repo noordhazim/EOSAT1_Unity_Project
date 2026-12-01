@@ -16,7 +16,6 @@
 //     vector      (x, y, z)      -> (x, z, y)
 //     quaternion  (x, y, z, w)   -> (-x, -z, -y, w)
 using System;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Net.Sockets;
@@ -69,72 +68,156 @@ public class VRLinkClient : MonoBehaviour
         }
     }
 
-    readonly ConcurrentQueue<string> _lines = new ConcurrentQueue<string>();
-    Thread _thread;
-    volatile bool _run;
-    TcpClient _tcp;
-    NetworkStream _stream;
-    float _lastFrameTime = -999f;
-    bool _lastParseOk;
-    long _lastSeq = -1;
-    float _nextReply;
-
-    void Start()
+    // Each enable cycle owns its socket and pending frame. A retiring worker
+    // cannot clear a new connection or deliver data into a new Play session.
+    private sealed class Connection
     {
-        _run = true;
-        _thread = new Thread(ReadLoop) { IsBackground = true };
-        _thread.Start();
+        public readonly object Gate = new object();
+        public volatile bool Running = true;
+        public TcpClient Tcp;
+        public volatile NetworkStream Stream;
+        public Thread Worker;
+        public string PendingLine;
+        public string UnexpectedError;
+    }
+    private Connection connection;
+    private float _lastFrameTime = -999f;
+    private bool _lastParseOk;
+    private long _lastSeq = -1;
+    private float _nextReply;
+    private bool reportedUnexpectedError;
+
+    void OnEnable()
+    {
+        if (connection != null) return;
+        Latest = null;
+        pendingFrame = null;
+        LastReceivedRealtime = -999f;
+        _lastFrameTime = -999f;
+        _lastParseOk = false;
+        _lastSeq = -1;
+        _nextReply = 0f;
+        reportedUnexpectedError = false;
+        var c = new Connection();
+        connection = c;
+        // Capture Inspector values on the main thread.
+        string targetHost = host;
+        int targetPort = port;
+        c.Worker = new Thread(() => ReadLoop(c, targetHost, targetPort))
+            { IsBackground = true, Name = "EOSAT live telemetry" };
+        c.Worker.Start();
     }
 
-    // Background thread: connect, read lines, reconnect every 2 s if dropped.
-    void ReadLoop()
+    private static void ReadLoop(Connection c, string targetHost, int targetPort)
     {
-        while (_run)
+        while (c.Running)
         {
+            TcpClient tcp = null;
             try
             {
-                _tcp = new TcpClient();
-                _tcp.Connect(host, port);
-                _stream = _tcp.GetStream();
-                var reader = new StreamReader(_stream, Encoding.UTF8);
-                string line;
-                while (_run && (line = reader.ReadLine()) != null)
-                    _lines.Enqueue(line);
+                tcp = new TcpClient();
+                lock (c.Gate)
+                {
+                    if (!c.Running) return;
+                    c.Tcp = tcp;
+                }
+                tcp.Connect(targetHost, targetPort);
+                tcp.SendTimeout = 150;
+                if (!c.Running) return;
+                var stream = tcp.GetStream();
+                c.Stream = stream;
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    string line;
+                    while (c.Running && (line = reader.ReadLine()) != null)
+                    {
+                        if (line.Length > 65536 || line.IndexOf("\"orbit\"", StringComparison.Ordinal) < 0) continue;
+                        Interlocked.Exchange(ref c.PendingLine, line);
+                    }
+                }
             }
-            catch (Exception e) { Debug.LogWarning("VR link: " + e.Message); }
-            finally { try { _tcp?.Close(); } catch { } _stream = null; }
-            if (_run) Thread.Sleep(2000);
+            // Offline replay is a supported mode. Refused connections, normal
+            // disconnects and cancellation are not simulation errors.
+            catch (SocketException) { }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception e)
+            {
+                if (c.Running) Interlocked.Exchange(ref c.UnexpectedError, e.Message);
+            }
+            finally
+            {
+                c.Stream = null;
+                lock (c.Gate)
+                {
+                    if (ReferenceEquals(c.Tcp, tcp)) c.Tcp = null;
+                }
+                try { tcp?.Close(); } catch { }
+            }
+            // Short sleeps make stopping during the retry delay responsive.
+            for (int i = 0; i < 20 && c.Running; i++) Thread.Sleep(100);
         }
     }
 
-    // Main thread: parse everything that arrived, apply only the newest frame.
+    private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+    private static bool VectorValid(float[] values, int count)
+    {
+        if (values == null || values.Length != count) return false;
+        foreach (float value in values) if (!Finite(value)) return false;
+        return true;
+    }
+
+    private static bool FrameValid(StateFrame f)
+    {
+        if (f == null || f.type != "state" || f.schema != "smo-vr/1" ||
+            f.orbit == null || f.attitude == null || f.sun == null || f.earth == null ||
+            f.deploy == null || f.deploy.wing_py == null || f.deploy.wing_my == null ||
+            f.deploy.antenna == null || f.mission == null) return false;
+        if (!VectorValid(f.orbit.pos_eci_km, 3) || !VectorValid(f.orbit.vel_eci_km_s, 3) ||
+            !VectorValid(f.attitude.q_body_to_eci, 4) || !VectorValid(f.attitude.rate_body_deg_s, 3) ||
+            !VectorValid(f.sun.dir_eci, 3) || !Finite(f.earth.gmst_deg) ||
+            !Finite(f.earth.radius_km) || f.earth.radius_km <= 0f ||
+            !Finite(f.orbit.lat_deg) || !Finite(f.orbit.lon_deg) || !Finite(f.orbit.alt_km) ||
+            !Finite(f.sun.sun_fraction) || !Finite(f.deploy.wing_py.fraction) ||
+            !Finite(f.deploy.wing_my.fraction)) return false;
+        var q = f.attitude.q_body_to_eci;
+        var sun = f.sun.dir_eci;
+        float qNorm = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+        float sunNorm = sun[0]*sun[0] + sun[1]*sun[1] + sun[2]*sun[2];
+        return Finite(qNorm) && qNorm > 1e-8f && Finite(sunNorm) && sunNorm > 1e-8f;
+    }
+
     void Update()
     {
-        StateFrame newest = null;
-        while (_lines.TryDequeue(out var line))
+        Connection c = connection;
+        if (c == null) return;
+        string unexpected = Interlocked.Exchange(ref c.UnexpectedError, null);
+        if (unexpected != null && !reportedUnexpectedError)
+        {
+            reportedUnexpectedError = true;
+            Debug.LogWarning("EOSAT live monitor: " + unexpected, this);
+        }
+        string line = Interlocked.Exchange(ref c.PendingLine, null);
+        if (line != null)
         {
             try
             {
-                var head = JsonUtility.FromJson<Header>(line);
-                if (head != null && head.type == "state")
+                var f = JsonUtility.FromJson<StateFrame>(line);
+                _lastParseOk = FrameValid(f);
+                if (_lastParseOk)
                 {
-                    newest = JsonUtility.FromJson<StateFrame>(line);
-                    _lastParseOk = true;
+                    pendingFrame = f;
+                    LastReceivedRealtime = Time.unscaledTime;
+                    _lastFrameTime = Time.time;
+                    _lastSeq = f.seq;
                 }
-                // "hello" and any unknown type: ignore (forward compatible)
             }
-            catch (Exception) { _lastParseOk = false; }   // bad line: skip it
+            catch (Exception) { _lastParseOk = false; }
         }
-        if (newest != null)
-        {
-            pendingFrame = newest;
-            LastReceivedRealtime = Time.unscaledTime;
-            _lastFrameTime = Time.time;
-            _lastSeq = newest.seq;
-        }
-        // Keep the socket and status acknowledgements live while the HUD is paused.
-        // Hold only the newest pending packet: never replay a backlog on resume.
-        if (IsPlaybackPaused)
+        // Keep live monitoring separate from the authoritative recorded scene.
+        if (replay == null) replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+        bool recorded = replay != null && replay.isActiveAndEnabled && replay.HasFrame;
+        if (recorded && replay.IsPaused)
         {
             if (Latest == null && pendingFrame != null) Latest = pendingFrame;
         }
@@ -142,7 +225,7 @@ public class VRLinkClient : MonoBehaviour
         {
             Latest = pendingFrame;
             pendingFrame = null;
-            Apply(Latest);
+            if (!recorded) Apply(Latest);
         }
         if (sendStatus && Time.time >= _nextReply)
         {
@@ -165,8 +248,9 @@ public class VRLinkClient : MonoBehaviour
         if (earth != null)
         {
             Vector3 origin = satellite != null ? satellite.position : Vector3.zero;
-            earth.position = origin - V(f.orbit.pos_eci_km) / kmPerUnit;
-            earth.localScale = Vector3.one * (2f * f.earth.radius_km / kmPerUnit);
+            float scale = Mathf.Max(0.001f, kmPerUnit);
+            earth.position = origin - V(f.orbit.pos_eci_km) / scale;
+            earth.localScale = Vector3.one * (2f * f.earth.radius_km / scale);
             // ECEF -> ECI is a rotation of +gmst about ECI Z (= Unity Y, sign
             // flips with the handedness).
             earth.rotation = Quaternion.AngleAxis(-f.earth.gmst_deg, Vector3.up);
@@ -187,7 +271,7 @@ public class VRLinkClient : MonoBehaviour
 
     void SendStatus()
     {
-        var s = _stream;
+        var s = connection != null ? connection.Stream : null;
         if (s == null) return;
         int word = 0;
         if (_lastFrameTime > 0f) word |= 1;                  // RX_OK
@@ -204,9 +288,18 @@ public class VRLinkClient : MonoBehaviour
         try { s.Write(bytes, 0, bytes.Length); } catch { }
     }
 
-    void OnDestroy()
+    private void StopConnection()
     {
-        _run = false;
-        try { _tcp?.Close(); } catch { }
+        Connection c = connection;
+        connection = null;
+        if (c == null) return;
+        c.Running = false;
+        lock (c.Gate) { try { c.Tcp?.Close(); } catch { } }
+        // Do not block the Unity main thread waiting for a network/DNS call.
+        // The retired worker owns its state and cannot affect the next session.
+        Interlocked.Exchange(ref c.PendingLine, null);
     }
+
+    void OnDisable() { StopConnection(); }
+    void OnDestroy() { StopConnection(); }
 }

@@ -26,7 +26,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
     [SerializeField, Range(0f, 80f)] private float defaultTransparencyPercent = 0f;
     [SerializeField, HideInInspector] private bool defaultCloudsOn = true;
     [SerializeField] private bool defaultAtmosphereOn = true;
-    [SerializeField] private bool defaultVignetteOn = true;
 
     private static readonly Color PanelColor = Hex("081321");
     private static readonly Color CardColor = Hex("10243A");
@@ -41,9 +40,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private Vector3 atmosphereInitialScale;
     private bool orbitPathOn = true;
     private bool syncingOrbitToggle;
-    private bool vignetteOn;
     private int textSizeChoice = 2;
-    private Image vignetteImage;
     private readonly List<TMP_Text> appTexts = new List<TMP_Text>();
     private readonly List<float> initialFontSizes = new List<float>();
     private readonly List<float> initialMinFontSizes = new List<float>();
@@ -54,6 +51,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private readonly List<Material> earthMaterials = new List<Material>();
     private readonly Dictionary<string, System.Action<bool>> toggleSetters =
         new Dictionary<string, System.Action<bool>>();
+    private TMP_Text colorVisionLabel;
+    private int displayedColorMode = -1;
     private bool built;
     private string selectedContentName;
     private RectTransform[] contentPanels;
@@ -82,6 +81,17 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
         if (uiCanvas == null)
             uiCanvas = settingsContent.GetComponentInParent<Canvas>();
+
+        // Remove only the old comfort overlay, never the separate warning effect.
+        if (uiCanvas != null)
+        {
+            Transform oldOverlay = uiCanvas.transform.Find("ComfortVignette");
+            if (oldOverlay != null)
+            {
+                oldOverlay.gameObject.SetActive(false);
+                Destroy(oldOverlay.gameObject);
+            }
+        }
 
         if (earth == null)
             earth = FindTransform("Earth");
@@ -117,7 +127,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
         CacheAppText();
         BuildMenu();
-        ResetToDefaults();
+        ResetSettingsValues();
         WireTabs();
         CacheContentPanels();
         ShowContent("DashboardContent");
@@ -181,6 +191,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
     private void LateUpdate()
     {
+        RefreshColorVisionLabel();
+        RefreshAstronomyLabel();
         // Other UI scripts can reactivate their own panel during Update. Enforce
         // the selected page after those handlers have finished for this frame.
         if (!string.IsNullOrEmpty(selectedContentName))
@@ -332,8 +344,8 @@ public class SatelliteSettingsMenu : MonoBehaviour
         content.sizeDelta = Vector2.zero;
         VerticalLayoutGroup list = content.gameObject.AddComponent<VerticalLayoutGroup>();
         // Leave room for the four tab buttons above the generated settings list.
-        list.padding = new RectOffset(12, 12, 68, 12);
-        list.spacing = 7f;
+        list.padding = new RectOffset(12, 12, 68, 8);
+        list.spacing = 4f;
         list.childControlWidth = true;
         list.childControlHeight = true;
         list.childForceExpandWidth = true;
@@ -345,10 +357,12 @@ public class SatelliteSettingsMenu : MonoBehaviour
         scroll.content = content;
 
         AddSectionLabel(content, "CONTROLS");
-        AddButton(content, "Controller controls", OpenControllerHelp, CardColor, TextColor, 40f);
+        AddButton(content, "Controller controls", OpenControllerHelp, CardColor, TextColor, 38f);
         if (EOSATHeadsetHud.IsHeadsetCanvas(uiCanvas))
-            AddButton(content, "Hide full HUD (Y / H)", EOSATHeadsetHud.HideHud, CardColor, TextColor, 40f);
+            AddButton(content, "Hide full HUD (Y / H)", EOSATHeadsetHud.HideHud, CardColor, TextColor, 38f);
 
+        AddSectionLabel(content, "ENVIRONMENT");
+        AddAstronomyCard(content);
         AddSectionLabel(content, "EARTH");
         AddSliderCard(content, "Earth size", "1.0×", 0.6f, 1.5f, defaultEarthScale,
             value =>
@@ -359,16 +373,10 @@ public class SatelliteSettingsMenu : MonoBehaviour
             SetEarthTransparency, value => Mathf.RoundToInt(value) + "%");
         AddToggleCard(content, "Orbit path", true, SetOrbitPathVisible);
 
-        AddSectionLabel(content, "COMFORT AND READABILITY");
+        AddSectionLabel(content, "ACCESSIBILITY");
         AddTextSizeCard(content);
-        AddToggleCard(content, "Comfort vignette", defaultVignetteOn, value =>
-        {
-            vignetteOn = value;
-            if (vignetteImage != null) vignetteImage.gameObject.SetActive(value);
-        });
+        AddColorVisionCard(content);
         AddButton(content, "Reset to defaults", ResetToDefaults, CardColor, TextColor, 38f);
-
-        BuildVignette();
     }
 
     private void OpenControllerHelp()
@@ -483,7 +491,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
         Button toggle = AddButton(card, initial ? "ON" : "OFF", null,
             initial ? new Color(CyanColor.r, CyanColor.g, CyanColor.b, 0.20f) : TrackColor,
             initial ? CyanColor : MutedColor, 27f);
-        LayoutElement buttonLayout = toggle.gameObject.AddComponent<LayoutElement>();
+        LayoutElement buttonLayout = toggle.gameObject.GetComponent<LayoutElement>();
         buttonLayout.preferredWidth = 56f;
         buttonLayout.minWidth = 56f;
         bool state = initial;
@@ -508,12 +516,112 @@ public class SatelliteSettingsMenu : MonoBehaviour
         setState(initial);
     }
 
+    // Same native Unity Button as the orbit toggle, with explicit fitting.
+    // The replay owns the mode, so desktop and XR canvases never diverge.
+    private TMP_Text astronomyModeLabel;
+    private Button astronomyModeButton;
+    private EOSATUnifiedReplay astronomyReplay;
+    private void AddAstronomyCard(Transform parent)
+    {
+        RectTransform card = CreateCard(parent, "AstronomyModeCard", 43f);
+        HorizontalLayoutGroup row = card.gameObject.AddComponent<HorizontalLayoutGroup>();
+        row.padding = new RectOffset(10, 10, 4, 4);
+        row.spacing = 6f;
+        row.childControlWidth = true;
+        row.childControlHeight = true;
+        row.childForceExpandWidth = false;
+        row.childForceExpandHeight = true;
+        TMP_Text title = CreateText("Title", card, "Environment date", 13f, TextColor);
+        title.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        FitSkyLabel(title, 17f);
+        astronomyModeButton = AddButton(card, "Today", () =>
+        {
+            if (astronomyReplay == null) astronomyReplay = FindFirstObjectByType<EOSATUnifiedReplay>();
+            if (astronomyReplay != null) astronomyReplay.ToggleAstronomyMode();
+            RefreshAstronomyLabel();
+        }, TrackColor, CyanColor, 27f);
+        astronomyModeButton.gameObject.name = "AstronomyModeButton";
+        LayoutElement layout = astronomyModeButton.GetComponent<LayoutElement>();
+        layout.minWidth = 116f;
+        layout.preferredWidth = 116f;
+        astronomyModeLabel = astronomyModeButton.GetComponentInChildren<TMP_Text>(true);
+        FitSkyLabel(astronomyModeLabel, 17f);
+        RefreshAstronomyLabel();
+    }
+
+    private static void FitSkyLabel(TMP_Text label, float size)
+    {
+        if (label == null) return;
+        label.fontSize = size;
+        label.fontSizeMin = 10f;
+        label.fontSizeMax = size;
+        label.enableAutoSizing = true;
+        label.textWrappingMode = TextWrappingModes.NoWrap;
+        label.overflowMode = TextOverflowModes.Ellipsis;
+        label.margin = new Vector4(2f, 0f, 2f, 0f);
+        label.raycastTarget = false;
+    }
+
+    private void RefreshAstronomyLabel()
+    {
+        if (astronomyModeButton == null || astronomyModeLabel == null) return;
+        if (astronomyReplay == null) astronomyReplay = FindFirstObjectByType<EOSATUnifiedReplay>();
+        bool ready = astronomyReplay != null && astronomyReplay.HasFrame && astronomyReplay.isActiveAndEnabled;
+        bool active = ready && astronomyReplay.IsAstronomyMode;
+        string value = !ready ? "Loading" : active ? "Today" : "Mission date";
+        if (astronomyModeLabel.text != value) astronomyModeLabel.text = value;
+        astronomyModeLabel.color = active ? EOSATColorVision.Positive(CyanColor) : TextColor;
+        astronomyModeButton.interactable = ready;
+        Image background = astronomyModeButton.targetGraphic as Image;
+        if (background != null) background.color = active ? EOSATColorVision.Selection(Hex("124C5D")) : TrackColor;
+    }
+
+    private void AddColorVisionCard(Transform parent)
+    {
+        RectTransform card = CreateCard(parent, "ColorVisionCard", 43f);
+        HorizontalLayoutGroup row = card.gameObject.AddComponent<HorizontalLayoutGroup>();
+        row.padding = new RectOffset(10, 10, 4, 4);
+        row.spacing = 6f;
+        row.childControlWidth = true;
+        row.childControlHeight = true;
+        row.childForceExpandWidth = false;
+        row.childForceExpandHeight = true;
+        TMP_Text title = CreateText("Title", card, "Colorblind mode", 13f, TextColor);
+        title.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        FitSkyLabel(title, 17f);
+        Button choice = AddButton(card, EOSATColorVision.Mode == 0 ? "Off" : EOSATColorVision.Name, () =>
+        {
+            EOSATColorVision.Next();
+            RefreshColorVisionLabel();
+        }, TrackColor, CyanColor, 30f);
+        choice.gameObject.name = "ColorVisionModeButton";
+        LayoutElement layout = choice.GetComponent<LayoutElement>();
+        layout.minWidth = 148f;
+        layout.preferredWidth = 148f;
+        colorVisionLabel = choice.GetComponentInChildren<TMP_Text>(true);
+        colorVisionLabel.enableAutoSizing = true;
+        colorVisionLabel.fontSizeMin = 10f;
+        colorVisionLabel.fontSizeMax = 17f;
+        colorVisionLabel.textWrappingMode = TextWrappingModes.NoWrap;
+        colorVisionLabel.overflowMode = TextOverflowModes.Truncate;
+        colorVisionLabel.margin = new Vector4(4f, 1f, 4f, 1f);
+        RefreshColorVisionLabel();
+    }
+
+    private void RefreshColorVisionLabel()
+    {
+        if (colorVisionLabel == null || displayedColorMode == EOSATColorVision.Mode) return;
+        displayedColorMode = EOSATColorVision.Mode;
+        colorVisionLabel.text = EOSATColorVision.Mode == 0 ? "Off" : EOSATColorVision.Name;
+        colorVisionLabel.color = EOSATColorVision.Positive(CyanColor);
+    }
+
     private void AddTextSizeCard(Transform parent)
     {
-        RectTransform card = CreateCard(parent, "TextSizeCard", 81f);
+        RectTransform card = CreateCard(parent, "TextSizeCard", 74f);
         VerticalLayoutGroup vertical = card.gameObject.AddComponent<VerticalLayoutGroup>();
-        vertical.padding = new RectOffset(10, 10, 7, 7);
-        vertical.spacing = 5f;
+        vertical.padding = new RectOffset(10, 10, 5, 5);
+        vertical.spacing = 3f;
         vertical.childControlWidth = true;
         vertical.childControlHeight = true;
         vertical.childForceExpandWidth = true;
@@ -585,26 +693,40 @@ public class SatelliteSettingsMenu : MonoBehaviour
         }
     }
 
-    private void BuildVignette()
-    {
-        if (uiCanvas == null) return;
-        RectTransform overlay = CreateRect("ComfortVignette", uiCanvas.transform);
-        Stretch(overlay);
-        vignetteImage = overlay.gameObject.AddComponent<Image>();
-        vignetteImage.sprite = CreateVignetteSprite();
-        vignetteImage.color = Color.white;
-        vignetteImage.raycastTarget = false;
-        overlay.SetAsFirstSibling();
-        overlay.gameObject.SetActive(defaultVignetteOn);
-    }
-
     private void SetEarthTransparency(float percent)
     {
         float alpha = 1f - Mathf.Clamp(percent, 0f, 80f) / 100f;
         bool changedAnyMaterial = false;
-        foreach (Material material in earthMaterials)
+        // Keep cached original materials (including originals temporarily replaced
+        // by Sun View), and also inspect the currently assigned Earth graph.
+        // sharedMaterials does not create another set of material instances.
+        var targets = new HashSet<Material>(earthMaterials);
+        if (earth != null)
+        {
+            foreach (Renderer renderer in earth.GetComponentsInChildren<Renderer>(true))
+                foreach (Material material in renderer.sharedMaterials)
+                    if (IsEarthDayNight(material)) targets.Add(material);
+        }
+        foreach (Material material in targets)
         {
             if (material == null) continue;
+            if (IsEarthDayNight(material))
+            {
+                // Earth_DayNight_Test is authored as Transparent / Alpha in the
+                // Inspector. Preserve its compiled shader variant and render state.
+                // Do not apply generic Standard/URP/HDRP keyword overrides to it.
+                string opacity = FindEarthOpacityProperty(material);
+                if (opacity != null)
+                {
+                    material.SetFloat(opacity, alpha);
+                    changedAnyMaterial = true;
+                    if (percent <= .001f || percent >= 79.99f)
+                        Debug.Log($"EOSAT Earth transparency: {material.name}, shader={material.shader.name}, {opacity}={material.GetFloat(opacity):F2}, queue={material.renderQueue}", this);
+                }
+                else
+                    Debug.LogWarning("EOSAT Earth transparency: Earth_DayNight has no exposed float Opacity property. Check the Shader Graph Blackboard and Fragment Alpha connection.", this);
+                continue;
+            }
             Color color;
             if (material.HasProperty("_BaseColor"))
             {
@@ -646,6 +768,30 @@ public class SatelliteSettingsMenu : MonoBehaviour
             Debug.LogWarning("Earth transparency: the assigned Earth shader has no _BaseColor, _Color, or _Opacity property, so this slider cannot change it. Use a transparent-capable material/shader.", this);
     }
 
+    private static bool IsEarthDayNight(Material material)
+    {
+        return material != null && material.shader != null &&
+               material.shader.name == "Shader Graphs/Earth_DayNight";
+    }
+
+    private static string FindEarthOpacityProperty(Material material)
+    {
+        if (material.HasProperty("_Opacity")) return "_Opacity";
+        Shader shader = material.shader;
+        // Shader Graph's Blackboard display name and generated reference name
+        // need not be identical. Resolve the actual shader reference in the player.
+        for (int i = 0; i < shader.GetPropertyCount(); i++)
+        {
+            var type = shader.GetPropertyType(i);
+            if (type != UnityEngine.Rendering.ShaderPropertyType.Float &&
+                type != UnityEngine.Rendering.ShaderPropertyType.Range) continue;
+            if (string.Equals(shader.GetPropertyDescription(i), "Opacity", System.StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(shader.GetPropertyName(i).TrimStart('_'), "Opacity", System.StringComparison.OrdinalIgnoreCase))
+                return shader.GetPropertyName(i);
+        }
+        return null;
+    }
+
     private void ApplyEarthScale(float multiplier)
     {
         if (earth != null && earthInitialScale != Vector3.zero)
@@ -662,11 +808,16 @@ public class SatelliteSettingsMenu : MonoBehaviour
 
     public void ResetToDefaults()
     {
+        EOSATColorVision.SetMode(0);
+        RefreshColorVisionLabel();
+        ResetSettingsValues();
+    }
+
+    private void ResetSettingsValues()
+    {
         ApplyEarthScale(defaultEarthScale);
         orbitPathOn = true;
-        vignetteOn = defaultVignetteOn;
         if (cloudLayer != null) cloudLayer.SetActive(false);
-        if (vignetteImage != null) vignetteImage.gameObject.SetActive(vignetteOn);
         SetEarthTransparency(defaultTransparencyPercent);
         SetTextSize(2);
 
@@ -674,7 +825,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
         SetSliderValue("EarthsizeCard", defaultEarthScale);
         SetSliderValue("EarthtransparencyCard", defaultTransparencyPercent);
         SetToggleValue("OrbitpathToggle", true);
-        SetToggleValue("ComfortvignetteToggle", defaultVignetteOn);
     }
 
     private void SetOrbitPathVisible(bool value)
@@ -752,6 +902,7 @@ public class SatelliteSettingsMenu : MonoBehaviour
     private static RectTransform CreateRect(string name, Transform parent)
     {
         GameObject go = new GameObject(name, typeof(RectTransform));
+        go.layer = parent.gameObject.layer;
         go.transform.SetParent(parent, false);
         return go.GetComponent<RectTransform>();
     }
@@ -792,26 +943,6 @@ public class SatelliteSettingsMenu : MonoBehaviour
     {
         Transform found = FindTransform(objectName);
         return found != null ? found.gameObject : null;
-    }
-
-    private static Sprite CreateVignetteSprite()
-    {
-        const int size = 128;
-        Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        texture.name = "GeneratedComfortVignette";
-        texture.wrapMode = TextureWrapMode.Clamp;
-        texture.filterMode = FilterMode.Bilinear;
-        for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++)
-        {
-            float dx = (x / (size - 1f) - 0.5f) * 2f;
-            float dy = (y / (size - 1f) - 0.5f) * 2f;
-            float radius = Mathf.Sqrt(dx * dx + dy * dy);
-            float alpha = Mathf.SmoothStep(0f, 0.34f, Mathf.InverseLerp(0.35f, 1.3f, radius)) * 0.38f;
-            texture.SetPixel(x, y, new Color(0f, 0f, 0f, alpha));
-        }
-        texture.Apply();
-        return Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
     private static Color Hex(string value)

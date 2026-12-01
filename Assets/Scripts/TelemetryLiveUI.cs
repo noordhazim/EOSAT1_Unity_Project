@@ -54,17 +54,18 @@ public class TelemetryLiveUI : MonoBehaviour
         if (recorded && !viewLive)
         {
             string mode = replay.IsPaused ? "PAUSED" : replay.PlaybackSpeed.ToString("0.#") + "x";
-            SetText(feedText, $"REPLAY {mode} | SEQ {replay.CurrentSampleSequence}");
-            SetText(modeHint, liveFresh ? "Live online · click for live" : "Live offline · click for live");
-            RenderOrbit("REPLAY", replay.AltitudeKm, replay.VelocityKmS, replay.Latitude, replay.Longitude);
-            RenderFlight("REPLAY", replay.AocsMode, replay.PointingMode, replay.BodyRateDegS,
+            string source = "REPLAY";
+            SetText(feedText, $"{source} {mode} | SEQ {replay.CurrentSampleSequence}");
+            SetText(modeHint, replay.IsAstronomyMode ? "Recorded / current sky\nClick for live monitor" : "Recorded replay\nClick for live monitor");
+            RenderOrbit(source, replay.AltitudeKm, replay.VelocityKmS, replay.Latitude, replay.Longitude);
+            RenderFlight(source, replay.AocsMode, replay.PointingMode, replay.BodyRateDegS,
                 replay.SunFraction, replay.InEclipse, replay.WingPyState, replay.WingPyFraction,
                 replay.WingMyState, replay.WingMyFraction, replay.AntennaState,
                 replay.SpacecraftMode, replay.MissionPhase, replay.GroundContact, replay.GroundStation);
             return;
         }
 
-        SetText(modeHint, recorded ? "Independent stream · click for replay" : "Live test stream · 1 frame/s nominal");
+        SetText(modeHint, recorded ? "Independent LIVE monitor\nClick for replay" : "Live test stream · 1 frame/s nominal");
         StateFrame frame = client != null ? client.Latest : null;
         if (frame == null)
         {
@@ -108,7 +109,7 @@ public class TelemetryLiveUI : MonoBehaviour
         string bodyRate = float.IsNaN(rate) || float.IsInfinity(rate) ? "N/A" : $"{rate:F2} deg/s";
         SetText(flightStateText, $"{source} FLIGHT STATE\n" +
             $"AOCS: {aocs} / {pointing}\nBody rate: {bodyRate}\n" +
-            $"Sun: {Mathf.RoundToInt(sun * 100f)}% / Eclipse {(eclipse ? "YES" : "NO")}\n" +
+            $"{(source == "REPLAY" ? "Rec sun" : "Sun")}: {Mathf.RoundToInt(sun * 100f)}% / Eclipse {(eclipse ? "YES" : "NO")}\n" +
             $"Wing +Y: {py} {Mathf.RoundToInt(pyFraction * 100f)}%\n" +
             $"Wing -Y: {my} {Mathf.RoundToInt(myFraction * 100f)}%\n" +
             $"Antenna: {antenna}\nMission: {mission}\nPhase: {phase}\nContact: {contact}");

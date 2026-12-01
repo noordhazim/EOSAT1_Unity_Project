@@ -6,7 +6,7 @@ using UnityEngine;
 
 // Standalone offline replay for the official EOSAT-1 client sample (smo-vr/1).
 // Does not replace Noor's scripts, camera controller, or UI.
-// True ECI position + body-to-ECI quaternion are authoritative.
+// Recorded ECI position + body-to-ECI quaternion are authoritative. Current-date sky only remaps their display basis.
 [DefaultExecutionOrder(400)]
 [DisallowMultipleComponent]
 public sealed class EOSATUnifiedReplay : MonoBehaviour
@@ -34,6 +34,10 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     [Tooltip("Hermite positions using supplied ECI velocity; Slerp satellite attitude, Earth angle and Sun direction between source frames. No artificial frame snapping at 20x/40x.")]
     public bool smoothBetweenSampleFrames = true;
 
+    [Header("Astronomical environment")]
+    [Tooltip("Use the computer UTC clock for the sky at the start of the original client replay. The sample itself is never replaced.")]
+    public bool currentDateSkyOnStart = true;
+
     [Header("Sun depiction")]
     [Min(12f)] public float sunVisualDistance = 35f;
 
@@ -58,7 +62,6 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     public string MissionPhase { get; private set; } = "";
     public string SpacecraftMode { get; private set; } = "";
     public string AocsMode { get; private set; } = "";
-    // Additional fields for the telemetry panel: same sample/time selection as the 3D replay.
     public int CurrentSampleSequence { get; private set; }
     public string PointingMode { get; private set; } = "UNKNOWN";
     public float BodyRateDegS { get; private set; } = float.NaN;
@@ -73,13 +76,16 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
     public bool HasBatteryPercent { get; private set; }
     public float GeneratedWatts { get; private set; }
     public bool HasPowerData { get; private set; }
+    // SunDirection is the displayed astronomical direction; the original is retained separately.
     public Vector3 SunDirection { get; private set; }
+    public Vector3 RecordedSunDirection { get; private set; }
+    public bool SkyInEclipse { get; private set; }
 
-    // Unmodified physical radial vector, in the original Earth-scaled Unity units.
+    // Physical radial vector in the selected display basis, in Earth-scaled Unity units.
     // Use these for physical eclipse geometry, not the exaggerated visual orbit.
     public Vector3 PhysicalRadialPosition { get; private set; }
     public float PhysicalEarthRadius { get { return visualEarthRadius; } }
-    public int VisualClearanceRevision { get { return presentation != null ? presentation.ClearanceRevision : 0; } }
+    public int VisualClearanceRevision { get { return unchecked((presentation != null ? presentation.ClearanceRevision : 0) + astronomyRevision * 100000); } }
 
     private EOSATOrbitPresentation presentation;
     private EOSATWarningSystem warningSystem;
@@ -278,6 +284,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         presentation.Initialize(this);
 
         StatusMessage = "Official sample replay: " + frames.Count + " frames";
+        if (currentDateSkyOnStart) ActivateCurrentSky();
         ApplyTime();
 
         Debug.Log(
@@ -512,6 +519,12 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         if (gap > 20f || jump)
             p = Vector3.Lerp(p0, p1, t);
 
+        // Remap the recorded inertial coordinates into the present-day inertial display basis.
+        // ECI (X,Y,Z) maps to Unity (X,Z,Y), so positive ECI longitude is NEGATIVE Unity yaw.
+        // Using the same remap for position and attitude preserves the recorded Earth-fixed geometry.
+        float recordedGmst = Mathf.LerpAngle(a.earth.gmst_deg, b.earth.gmst_deg, t);
+        Quaternion skyAlignment = IsAstronomyMode ? SkyAlignment(recordedGmst, CurrentMET) : Quaternion.identity;
+        p = skyAlignment * p;
         // Keep the nominal display path independent of the simulated altitude fault.
         Vector3 nominalPhysical = p;
         if (warningSystem != null && warningSystem.isActiveAndEnabled)
@@ -525,6 +538,8 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
             AttitudeUnity(a.attitude.q_body_to_eci),
             AttitudeUnity(b.attitude.q_body_to_eci),
             t) * Quaternion.Euler(modelAlignmentEuler);
+
+        q = skyAlignment * q;
 
         // The radial transform is purely presentational: preserve the ECI direction,
         // quaternion, time, telemetry velocity and actual altitude.
@@ -558,13 +573,12 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
             satellite.SetPositionAndRotation(earthOrigin + visual, q);
         }
 
-        if (earth != null && rotateEarthFromGmst && originalEarthRotationStored)
+        if (earth != null && (rotateEarthFromGmst || IsAstronomyMode) && originalEarthRotationStored)
         {
-            // The Earth also must NOT jump in 5-second increments.
-            float gmst = Mathf.LerpAngle(a.earth.gmst_deg, b.earth.gmst_deg, t);
-
-            earth.rotation = Quaternion.AngleAxis(
-                gmst + earthLongitudeCorrection,
+            // The new sky uses the mathematically consistent handedness of Eci().
+            // Keep the legacy recorded-environment rotation when the user switches back.
+            float yaw = IsAstronomyMode ? -EOSATAstronomy.Gmst(AstronomyUtc) : recordedGmst;
+            earth.rotation = Quaternion.AngleAxis(yaw + earthLongitudeCorrection,
                 Vector3.up) * originalEarthRotation;
         }
 
@@ -572,17 +586,28 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         Vector3 sun0 = Eci(a.sun.dir_eci);
         Vector3 sun1 = Eci(b.sun.dir_eci);
 
-        SunDirection =
+        RecordedSunDirection =
             sun0.sqrMagnitude > .00001f && sun1.sqrMagnitude > .00001f
                 ? Vector3.Slerp(sun0.normalized, sun1.normalized, t).normalized
                 : (sun0.sqrMagnitude > .00001f ? sun0.normalized : sun1.normalized);
 
-        if (sunVisual != null && satellite != null && SunDirection.sqrMagnitude > .5f)
+        if (IsAstronomyMode)
+        {
+            UpdateEphemeris();
+            SunDirection = EOSATAstronomy.ToUnity(PhysicalSunEciKm).normalized;
+        }
+        else SunDirection = RecordedSunDirection;
+
+        // Directional light first: in this scene the Sun display is a descendant of the light.
+        if (sunDirectionalLight != null && SunDirection.sqrMagnitude > .5f)
+            sunDirectionalLight.transform.rotation = Quaternion.LookRotation(-SunDirection, Vector3.up);
+
+        if (IsAstronomyMode) ApplySkyVisuals();
+        else if (sunVisual != null && satellite != null && SunDirection.sqrMagnitude > .5f)
             sunVisual.position = satellite.position + SunDirection * sunVisualDistance;
 
-        if (sunDirectionalLight != null && SunDirection.sqrMagnitude > .5f)
-            sunDirectionalLight.transform.rotation =
-                Quaternion.LookRotation(-SunDirection, Vector3.up);
+        float towardSun = Vector3.Dot(p, SunDirection);
+        SkyInEclipse = towardSun < 0f && (p - towardSun * SunDirection).sqrMagnitude < visualEarthRadius * visualEarthRadius;
 
         // Do not dim the global Sun merely because THIS spacecraft is in eclipse.
 
@@ -648,6 +673,7 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
             Vector3 p = Eci(frame.orbit.pos_eci_km) *
                 (visualEarthRadius / Mathf.Max(1f, frame.earth.radius_km));
 
+            if (IsAstronomyMode) p = SkyAlignment(frame.earth.gmst_deg, frame.met_s) * p;
             positions.Add(
                 origin + (presentation != null ? presentation.ToVisualRadial(p) : p));
         }
@@ -859,5 +885,115 @@ public sealed class EOSATUnifiedReplay : MonoBehaviour
         CurrentMET = StartMET;
         IsPaused = false;
         ApplyTime();
+    }
+
+    // This is an environment mode, NOT an alternative source of satellite data.
+    public bool IsAstronomyMode { get; private set; }
+    public Vector3 PhysicalSunEciKm { get; private set; }
+    public Vector3 PhysicalEarthHeliocentricEciKm => -PhysicalSunEciKm;
+    public Vector3 PhysicalMoonEciKm { get; private set; }
+    public DateTime AstronomyUtc => astronomyEpoch.AddSeconds(CurrentMET - StartMET);
+    private DateTime astronomyEpoch = new DateTime(2000,1,1,12,0,0,DateTimeKind.Utc);
+    private int astronomyRevision;
+    private Transform astronomyMoon;
+    private Vector3 originalMoonPosition;
+    private float moonDisplayDistance;
+    private bool moonPositionStored;
+    private Vector3 originalSunScale;
+    private bool sunScaleStored;
+    private DateTime cachedSkyUtc = DateTime.MinValue;
+
+    private Quaternion SkyAlignment(float recordedGmst, double met)
+    {
+        float target = EOSATAstronomy.Gmst(astronomyEpoch.AddSeconds(met - StartMET));
+        return Quaternion.AngleAxis(-Mathf.DeltaAngle(recordedGmst, target), Vector3.up);
+    }
+
+    public void ToggleAstronomyMode()
+    {
+        if (!HasFrame) return;
+        if (IsAstronomyMode) RestoreRecordedSky(); else StartAstronomyNow();
+    }
+
+    public void StartAstronomyNow()
+    {
+        if (!HasFrame || (warningSystem != null && warningSystem.IsTestActive)) return;
+        if (ActivateCurrentSky()) ApplyTime();
+    }
+
+    // Synchronize the currently selected recorded frame to now, without resetting the
+    // mission clock, speed, pause state, telemetry sample, or mission recording.
+    private bool ActivateCurrentSky()
+    {
+        DateTime now = DateTime.UtcNow;
+        if (now.Year < 2000 || now.Year > 2050)
+        {
+            Debug.LogWarning("EOSAT sky: computer UTC is outside supported demo range 2000-2050.");
+            return false;
+        }
+        astronomyEpoch = now.AddSeconds(-(CurrentMET - StartMET));
+        cachedSkyUtc = DateTime.MinValue;
+        if (!sunScaleStored && sunVisual != null)
+        {
+            originalSunScale = sunVisual.localScale;
+            sunScaleStored = true;
+        }
+        if (!moonPositionStored)
+        {
+            // The supplied scene has an unparented Moon and a nested mesh also named Moon.
+            foreach (Transform candidate in FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (candidate.name == "Moon" && candidate.parent == null)
+                { astronomyMoon = candidate; break; }
+            }
+            if (astronomyMoon != null)
+            {
+                originalMoonPosition = astronomyMoon.position;
+                moonPositionStored = true;
+                Vector3 origin = earth != null ? earth.position : Vector3.zero;
+                moonDisplayDistance = Mathf.Max(20f, (originalMoonPosition - origin).magnitude);
+            }
+            else Debug.LogWarning("EOSAT sky: root Moon not found; lunar position is calculated but no visual is moved.");
+        }
+        IsAstronomyMode = true;
+        astronomyRevision++;
+        return true;
+    }
+
+    private void RestoreRecordedSky()
+    {
+        if (warningSystem != null && warningSystem.IsTestActive) return;
+        IsAstronomyMode = false;
+        astronomyRevision++;
+        if (moonPositionStored && astronomyMoon != null) astronomyMoon.position = originalMoonPosition;
+        moonPositionStored = false;
+        if (sunScaleStored && sunVisual != null) sunVisual.localScale = originalSunScale;
+        sunScaleStored = false;
+        ApplyTime();
+    }
+
+    private void UpdateEphemeris()
+    {
+        // Avoid trigonometric ephemeris work every render frame while paused; a tenth of
+        // a simulated second is far finer than these approximate ephemerides require.
+        DateTime utc = AstronomyUtc;
+        if (Math.Abs((utc - cachedSkyUtc).TotalSeconds) < .1) return;
+        cachedSkyUtc = utc;
+        PhysicalSunEciKm = EOSATAstronomy.SunKm(utc);
+        PhysicalMoonEciKm = EOSATAstronomy.MoonKm(utc);
+    }
+
+    private void ApplySkyVisuals()
+    {
+        Vector3 origin = earth != null ? earth.position : Vector3.zero;
+        if (sunVisual != null && sunScaleStored)
+        {
+            // Earth-centered distant proxy, preserving the previous apparent Sun size.
+            float displayDistance = 250f * PhysicalSunEciKm.magnitude / (float)EOSATAstronomy.AUkm;
+            sunVisual.position = origin + SunDirection * displayDistance;
+            sunVisual.localScale = originalSunScale * (250f / Mathf.Max(12f, sunVisualDistance));
+        }
+        if (astronomyMoon != null && moonPositionStored)
+            astronomyMoon.position = origin + EOSATAstronomy.ToUnity(PhysicalMoonEciKm) / 384400f * moonDisplayDistance;
     }
 }

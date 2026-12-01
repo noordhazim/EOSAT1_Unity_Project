@@ -29,6 +29,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
     private static int nextTimelineHoldId;
     private Sprite roundedSprite;
     private float refreshAt;
+    private EOSATUnifiedReplay replaySource;
     private bool hasPlayableSource;
 
     private static readonly Color Back = C("000B15", 1f);
@@ -73,7 +74,8 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
 
     private void FindSources()
     {
-        if (officialBridge == null) officialBridge = FindFirstObjectByType<EOSATUnifiedReplay>();
+        replaySource = FindFirstObjectByType<EOSATUnifiedReplay>();
+        if (officialBridge == null) officialBridge = replaySource;
         if (officialBridge == null) officialBridge = FindByClassName("EOSATOfficialVRBridge");
         if (telemetryReceiver == null) telemetryReceiver = FindByClassName("TelemetryReceiver");
         if (telemetryDisplay == null) telemetryDisplay = FindByClassName("TelemetryDisplay");
@@ -134,14 +136,21 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
 
     private MonoBehaviour PlaybackSource()
     {
+        if (replaySource != null && replaySource.isActiveAndEnabled && replaySource.HasFrame) return replaySource;
         if (officialBridge != null && Read(officialBridge, "IsOfficial", out bool official) && official)
             return officialBridge;
         return telemetryReceiver;
     }
 
-    private void Update()
+    private void LateUpdate()
     {
         if (generatedRoot == null) return;
+        // Replay has already applied this frame, including any timeline seek.
+        if (replaySource != null && replaySource.HasFrame && replaySource.isActiveAndEnabled)
+        {
+            UpdateDisplay();
+            return;
+        }
         if (Time.unscaledTime >= refreshAt)
         {
             refreshAt = Time.unscaledTime + .08f;
@@ -152,7 +161,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
     private void UpdateDisplay()
     {
         MonoBehaviour source = PlaybackSource();
-        bool official = source == officialBridge && source != null;
+        bool official = source != null && (source == officialBridge || source is EOSATUnifiedReplay);
         bool hasFrame = false;
         if (source != null)
         {
@@ -165,11 +174,12 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             ? Read(source, "CanControlPlayback", out bool mayControl) && mayControl
             : source != null && (HasMethod(source, "TogglePause") || HasMethod(source, "SetPaused"));
         bool live = official && Read(source, "IsLive", out bool liveValue) && liveValue;
+        bool currentSky = official && Read(source, "IsAstronomyMode", out bool skyMode) && skyMode;
         hasPlayableSource = canControl;
 
         contactLabel.text = !hasFrame ? "WAITING FOR TELEMETRY" :
             (groundContact ? "GROUND CONTACT" : "NO GROUND LINK");
-        contactLabel.color = hasFrame && groundContact ? Green : Muted;
+        contactLabel.color = hasFrame && groundContact ? EOSATColorVision.Positive(Green) : Muted;
         sourceLabel.text = official ? (live ? "SIMULATOR LIVE" : "CLIENT SAMPLE") : "CSV TELEMETRY";
 
         // Prefer official, measured state. Never use a made-up altitude or velocity.
@@ -184,13 +194,15 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             // Offline sample rows arrive every 5 mission seconds. Between rows,
             // determine whether the EARTH actually blocks the ray toward the SUN.
             // Do not override the authoritative live simulator telemetry.
-            if (!live && hasFrame && TryVisualEclipse(source, out bool shadowed))
+            if (currentSky && source is EOSATUnifiedReplay skyReplay)
+                eclipsed = skyReplay.SkyInEclipse;
+            else if (!(source is EOSATUnifiedReplay) && !live && hasFrame && TryVisualEclipse(source, out bool shadowed))
                 eclipsed = shadowed;
         }
         altitudeLabel.text = hasFrame && haveAlt ? "ALT  " + alt.ToString("F1") + " km" : "ALT  -- km";
         velocityLabel.text = hasFrame && haveVel ? "VEL  " + vel.ToString("F2") + " km/s" : "VEL  -- km/s";
-        sunLabel.text = hasFrame ? (eclipsed ? "ECLIPSE" : "SUNLIGHT") : "SUN / ECLIPSE";
-        sunLabel.color = hasFrame && !eclipsed ? Gold : Muted;
+        sunLabel.text = hasFrame ? (currentSky ? (eclipsed ? "SKY ECLIPSE" : "SKY SUNLIT") : (eclipsed ? "REC ECLIPSE" : "REC SUNLIT")) : "SUN / ECLIPSE";
+        sunLabel.color = hasFrame && !eclipsed ? EOSATColorVision.Caution(Gold) : Muted;
 
         if (hasFrame && Read(source, "CurrentMET", out double met))
             timeLabel.text = "T+ " + Clock(met);
@@ -200,7 +212,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
         bool haveEnd = Read(source, official ? "EndMET" : "BufferedEndMET", out end);
         endLabel.text = live ? "LIVE" : (haveEnd && end > 0d ? "of " + Clock(end) : "of --:--:--");
         playbackLabel.text = live ? "LIVE SIMULATOR · READ ONLY" : !canControl ?
-            "PLAYBACK CONTROL UNAVAILABLE" : paused ? "PAUSED" : "REPLAY";
+            "NO PLAYBACK" : currentSky ? (paused ? "PAUSED / SKY" : "REPLAY / SKY") : (paused ? "PAUSED" : "REPLAY");
         pauseLabel.text = live ? "LIVE" : paused ? "PLAY" : "PAUSE";
         pauseButton.interactable = canControl;
 
@@ -211,7 +223,7 @@ public sealed class EOSATTopPlaybackOnly : MonoBehaviour
             if (speedButtons[i] == null) continue;
             speedButtons[i].interactable = canControl && HasMethod(source, "SetPlaybackSpeed", typeof(float));
             if (speedButtons[i].targetGraphic != null)
-                speedButtons[i].targetGraphic.color = Mathf.Abs(rate - speeds[i]) < .01f ? ActiveBack : ButtonBack;
+                speedButtons[i].targetGraphic.color = Mathf.Abs(rate - speeds[i]) < .01f ? EOSATColorVision.Selection(ActiveBack) : ButtonBack;
         }
         bool seekAvailable = canControl && HasMethod(source, "SeekNormalized", typeof(float));
         seekSlider.interactable = seekAvailable;

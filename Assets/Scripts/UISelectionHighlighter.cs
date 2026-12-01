@@ -26,6 +26,8 @@ public class UISelectionHighlighter : MonoBehaviour
 
     private Color[] cameraOriginalColors;
     private Color[] tabOriginalColors;
+    private int cameraSelection, tabSelection;
+    private int lastColorMode = -1;
 
     private void Awake()
     {
@@ -60,6 +62,14 @@ public class UISelectionHighlighter : MonoBehaviour
         SelectTab(startingTabIndex);
     }
 
+    private void LateUpdate()
+    {
+        if (lastColorMode == EOSATColorVision.Mode) return;
+        lastColorMode = EOSATColorVision.Mode;
+        SelectCamera(cameraSelection);
+        SelectTab(tabSelection);
+    }
+
     private Color[] SaveOriginalColors(Button[] buttons)
     {
         Color[] colors = new Color[buttons.Length];
@@ -82,6 +92,7 @@ public class UISelectionHighlighter : MonoBehaviour
 
     private void SelectCamera(int selectedIndex)
     {
+        cameraSelection = selectedIndex;
         ApplySelection(
             cameraViewButtons,
             cameraOriginalColors,
@@ -92,6 +103,7 @@ public class UISelectionHighlighter : MonoBehaviour
 
     private void SelectTab(int selectedIndex)
     {
+        tabSelection = selectedIndex;
         ApplySelection(
             mainTabButtons,
             tabOriginalColors,
@@ -114,7 +126,7 @@ public class UISelectionHighlighter : MonoBehaviour
             if (graphic == null) continue;
 
             bool selected = i == selectedIndex;
-            graphic.color = selected ? selectedColor : originalColors[i];
+            graphic.color = selected ? EOSATColorVision.Selection(selectedColor) : originalColors[i];
 
             Outline outline = graphic.GetComponent<Outline>();
 
@@ -123,7 +135,7 @@ public class UISelectionHighlighter : MonoBehaviour
                 if (outline == null)
                     outline = graphic.gameObject.AddComponent<Outline>();
 
-                outline.effectColor = outlineColor;
+                outline.effectColor = EOSATColorVision.Outline(outlineColor);
                 outline.effectDistance = outlineDistance;
                 outline.useGraphicAlpha = true;
                 outline.enabled = true;

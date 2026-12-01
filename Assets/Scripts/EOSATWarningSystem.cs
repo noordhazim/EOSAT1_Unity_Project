@@ -225,7 +225,7 @@ public sealed class EOSATWarningSystem : MonoBehaviour
             hud.button.gameObject.SetActive(enableWarningTest);
             hud.button.interactable = enableWarningTest && replay.HasFrame && (testing || Time.unscaledTime >= nextTestAllowed);
             hud.buttonText.text = testing ? "Restore Normal Orbit" : "Test Warning System";
-            hud.button.targetGraphic.color = testing ? new Color(.12f,.38f,.30f,1f) : Navy;
+            hud.button.targetGraphic.color = testing ? EOSATColorVision.Selection(new Color(.12f,.38f,.30f,1f)) : Navy;
             hud.warningTitle.text = title;
             hud.warningText.text = currentWarning + (testing ? "\nSelect Restore Normal Orbit to clear the test." : "");
             // No lingering test banner on reset. A genuine warning stays visible.
@@ -235,7 +235,7 @@ public sealed class EOSATWarningSystem : MonoBehaviour
             // Background is depth-tested behind the 3D objects; the existing card
             // remains in the foreground and gives an additional readable cue.
             Image card = hud.warningGroup.GetComponent<Image>();
-            if (card != null) card.color = Color.Lerp(Red, new Color(.78f,.12f,.14f,1f), flashAlpha / .18f);
+            if (card != null) card.color = Color.Lerp(EOSATColorVision.Warning(Red), EOSATColorVision.Warning(new Color(.78f,.12f,.14f,1f), true), flashAlpha / .18f);
         }
     }
 

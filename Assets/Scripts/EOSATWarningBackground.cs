@@ -31,7 +31,7 @@ public sealed class EOSATWarningBackground : MonoBehaviour
     private void LateUpdate()
     {
         if (alpha <= .0001f || material == null || quad == null) return;
-        material.SetColor("_Tint", new Color(1f,.12f,.12f,alpha));
+        material.SetColor("_Tint", EOSATColorVision.WarningFlash(new Color(1f,.12f,.12f,alpha)));
         foreach (Camera camera in Camera.allCameras)
         {
             if (camera == null || !camera.isActiveAndEnabled || camera.cameraType != CameraType.Game) continue;

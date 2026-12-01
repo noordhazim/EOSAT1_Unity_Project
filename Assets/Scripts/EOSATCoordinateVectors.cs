@@ -55,15 +55,7 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
     private const int BodyX = 3, BodyY = 4, BodyZ = 5;
     private const int EarthVector = 6, SunVector = 7;
 
-    // Muted mission-display colours: clear against the sky without neon saturation.
-    private static readonly Color[] Palette =
-    {
-        new Color(.90f, .49f, .47f), // X: muted coral
-        new Color(.47f, .78f, .57f), // Y: sage green
-        new Color(.47f, .66f, .90f), // Z: soft blue
-        new Color(.48f, .82f, .84f), // toward Earth: teal (swapped)
-        new Color(.98f, .72f, .38f)  // toward Sun: warm amber (swapped)
-    };
+    private const int PaletteCount = 5;
 
     private sealed class Arrow
     {
@@ -75,6 +67,7 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
     private readonly Arrow[] arrows = new Arrow[8];
     private Mesh coneMesh;
     private Material[] materials;
+    private int appliedColorMode = -1;
     private PropertyInfo sunDirectionProperty;
     private PropertyInfo hasFrameProperty;
     private FieldInfo modelAlignmentField;
@@ -187,13 +180,13 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
             enabled = false;
             return;
         }
-        materials = new Material[Palette.Length];
+        materials = new Material[PaletteCount];
         for (int i = 0; i < materials.Length; ++i)
         {
             materials[i] = new Material(shader);
             materials[i].name = "EOSAT Muted Vector " + i + " (runtime)";
-            if (materials[i].HasProperty("_BaseColor")) materials[i].SetColor("_BaseColor", Palette[i]);
-            if (materials[i].HasProperty("_Color")) materials[i].SetColor("_Color", Palette[i]);
+            if (materials[i].HasProperty("_BaseColor")) materials[i].SetColor("_BaseColor", EOSATColorVision.Vector(i));
+            if (materials[i].HasProperty("_Color")) materials[i].SetColor("_Color", EOSATColorVision.Vector(i));
         }
         coneMesh = MakeCone(14);
         string[] names = { "ECI X", "ECI Y", "ECI Z", "BODY X", "BODY Y", "BODY Z", "EARTH", "SUN" };
@@ -264,6 +257,7 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
         }
         bool refreshLayout = Time.unscaledTime >= nextLegendLayoutRefresh;
         if (refreshLayout) nextLegendLayoutRefresh = Time.unscaledTime + .5f;
+        RefreshVectorColors();
         MaintainLegend(desktopLegend, refreshLayout);
         MaintainLegend(vrLegend, refreshLayout);
         desktopLegendCreated = desktopLegend.legendRoot != null;
@@ -743,18 +737,47 @@ public sealed class EOSATCoordinateVectors : MonoBehaviour
             index == 1 ? 10.3f : 11.3f, new Color(.86f,.93f,.97f), false);
         if (index < 2)
         {
-            AddKeyRight(row, "X", Palette[0], 107f, 14f);
-            AddKeyRight(row, "Y", Palette[1], 72f, 14f);
-            AddKeyRight(row, "Z", Palette[2], 37f, 14f);
+            AddKeyRight(row, "X", EOSATColorVision.Vector(0), 107f, 14f);
+            AddKeyRight(row, "Y", EOSATColorVision.Vector(1), 72f, 14f);
+            AddKeyRight(row, "Z", EOSATColorVision.Vector(2), 37f, 14f);
         }
         else
         {
-            AddKeyRight(row, "Earth", Palette[3], 116f, 11.8f);
-            AddKeyRight(row, "Sun", Palette[4], 45f, 11.8f);
+            AddKeyRight(row, "Earth", EOSATColorVision.Vector(3), 116f, 11.8f);
+            AddKeyRight(row, "Sun", EOSATColorVision.Vector(4), 45f, 11.8f);
         }
     }
 
     // Markers remain attached to the right edge as the side-menu resizes.
+    private void RefreshVectorColors()
+    {
+        if (appliedColorMode == EOSATColorVision.Mode) return;
+        appliedColorMode = EOSATColorVision.Mode;
+        if (materials != null)
+            for (int i = 0; i < materials.Length; i++)
+            {
+                Material m = materials[i];
+                if (m == null) continue;
+                Color c = EOSATColorVision.Vector(i);
+                if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
+                if (m.HasProperty("_Color")) m.SetColor("_Color", c);
+            }
+        RefreshLegendColors(desktopLegend);
+        RefreshLegendColors(vrLegend);
+    }
+
+    private static void RefreshLegendColors(Legend legend)
+    {
+        if (legend.legendRoot == null) return;
+        foreach (Image image in legend.legendRoot.GetComponentsInChildren<Image>(true))
+        {
+            int index = image.name == "Marker - X" ? 0 : image.name == "Marker - Y" ? 1 :
+                image.name == "Marker - Z" ? 2 : image.name == "Marker - Earth" ? 3 :
+                image.name == "Marker - Sun" ? 4 : -1;
+            if (index >= 0) image.color = EOSATColorVision.Vector(index);
+        }
+    }
+
     private void AddKeyRight(RectTransform parent, string value, Color color,
         float fromRight, float fontSize)
     {
