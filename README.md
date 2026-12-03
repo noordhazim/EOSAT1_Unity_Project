@@ -44,11 +44,22 @@ For VR use, connect a compatible headset, configure the active OpenXR runtime an
 | `ProjectSettings/` | Unity project configuration |
 | `Telemetry/` | Project telemetry resources |
 
-## Contributors
 
-University of Ottawa engineering team project. Repository contributors include [noordhazim](https://github.com/noordhazim) and [amoal293](https://github.com/amoal293). Individual development contributions are recorded in the Git commit history.
+## Project Developers
 
-## Release Status
+This project was jointly designed, developed, integrated,
+and tested by two engineering students at the University
+of Ottawa, with shared responsibility for the development
+and delivery of the final product.
+
+| Developer | Role |
+|---|---|
+| [Al-Hassan Moalla](https://github.com/amoal293) | Co-Developer |
+| [Noor](https://github.com/noordhazim) | Co-Developer |
+
+Both developers contributed to the engineering design,
+software development, system integration, testing,
+debugging, and final product delivery.
 
 The `release-v1.0` branch is based on the team's selected working version, `nov26-testing`. A clean-install validation and distributable build are pending.
 
