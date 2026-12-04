@@ -1,400 +1,572 @@
 using UnityEngine;
-using UnityEngine.Rendering;
+using UnityEngine.EventSystems;
 using TMPro;
 
-// Earth and Sun target tracking; Payload is an external beauty view;
-// Solar Panels is a camera on the actual panel face, following CSV attitude.
 public class FourViewCameraController : MonoBehaviour
 {
-    public enum View { Earth, Sun, Payload, SolarPanels }
+    public enum View
+    {
+        Earth,
+        Sun,
+        Payload,
+        SolarPanels,
+        Free
+    }
 
     [Header("Objects")]
     public Transform satellite;
     public Transform earth;
     public TelemetryReceiver telemetryReceiver;
-    [Header("Official client source (optional)")]
-    public EOSATOfficialVRBridge officialVR;
-    public Vector3 officialNadirCameraLocalAxis = Vector3.up;
-    [Header("Sun Object")]
-    public Transform sun;
-    public bool alignSunVisualWithCSV = true;
-    public float sunVisualDistance = 35f;
+    public Transform xrOrigin;
+
     [Header("View Label")]
     public TMP_Text viewLabel;
 
-    [Header("Existing Earth View Settings")]
+    [Header("Earth-Aligned View")]
     public float earthViewDistance = 1.5f;
     public float earthViewHeight = 0.6f;
     public float trailingDistance = 0.8f;
-    [Header("Existing Spacecraft View Settings")]
+
+    [Header("Spacecraft-Aligned Views")]
     public float spacecraftViewDistance = 0.4f;
-    public float spacecraftClearance = 0.12f;
+    public float spacecraftClearance = 0.35f;
+
     [Header("Earth Clearance")]
     public float earthRadiusFallback = 5f;
-    public float earthClearance = 0.06f;
-    [Header("Movement")]
-    public float smoothSpeed = 9f;
-    public bool snapImmediatelyWhenChangingView = true;
-    [Header("Zoom")]
+    public float earthClearance = 0.1f;
+
+    [Header("Camera Movement")]
+    public float smoothSpeed = 5f;
+
+    [Header("Preset Zoom")]
     public float zoomStep = 0.1f;
     public float minZoomScale = 0.5f;
     public float maxZoomScale = 3f;
 
-    [Header("Payload external view - satellite in front of Earth")]
-    public Vector3 payloadLocalDirection = Vector3.forward;
-    public float payloadDistance = 1.3f;
-    public float payloadEarthBias = 0.8f;
+    [Header("Free View Controls")]
+    public float freeOrbitSpeed = 4f;
+    public float freeZoomSpeed = 2f;
+    public float minFreeDistance = 0.5f;
+    public float maxFreeDistance = 30f;
 
-    [Header("Solar panel POV")]
-    public Transform solarPanelFace; // Optional override; script automatically finds panel mesh.
-    public Vector3 panelFacingAxis = Vector3.up; // Fallback if mesh has no MeshFilter.
-    public Vector3 spacecraftLocalUp = Vector3.up;
-    public bool flipPanelViewDirection = false;
-    public float solarPanelCameraClearance = 0.22f;
+    private View currentView = View.Earth;
+    private float zoomScale = 1f;
 
-    [Header("Sun View obstruction")]
-    public bool fadeEarthWhenBlockingSun = true;
-    [Range(0.01f, 1f)] public float obstructingEarthOpacity = 0.10f;
-    public bool disableOldOversizedEarthGlow = true;
-
-    public View CurrentView { get; private set; } = View.Earth;
-    private float zoom = 1f;
-    private bool snapNextView = true;
-    private Renderer panelRenderer;
-    private int panelThinAxis = -1;
-    private int panelSign = 1;
-    private bool panelSignSet;
-    private GameObject oldGlow;
-    private bool oldGlowWasActive;
-    private GameObject clouds;
-    private bool cloudsInitiallyActive;
-    private Renderer[] earthRenderers;
-    private Material[][] normalMaterials;
-    private Material[][] transparentMaterials;
-    private bool earthTransparent;
-
-    private void Start()
+    public View CurrentView => currentView;
+    // Sun view has its own user-controlled zoom; no changes to the other presets.
+    private float sunZoomScale = 1.25f;
+    public float SunZoomScale => sunZoomScale;
+    public float SunViewDistance => earthViewDistance * sunZoomScale;
+    private void AdjustSunZoom(float change)
     {
-        if (sun == null)
+        sunZoomScale = Mathf.Clamp(sunZoomScale + change, 1.25f, 3.5f);
+    }
+
+    private float freeYaw;
+    private float freePitch;
+    private float freeDistance = 3f;
+
+    void Start()
+    {
+        UpdateViewLabel();
+    }
+
+    void Update()
+    {
+        if (satellite == null)
+            return;
+
+        bool pointerOverUI =
+            EventSystem.current != null &&
+            EventSystem.current.IsPointerOverGameObject();
+
+        if (currentView == View.Sun)
         {
-            GameObject found = GameObject.Find("Sun");
-            if (found != null) sun = found.transform;
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > .01f && !pointerOverUI) AdjustSunZoom(-scroll * zoomStep);
+            return;
         }
-        if (telemetryReceiver == null) telemetryReceiver = FindFirstObjectByType<TelemetryReceiver>();
-        if (officialVR == null) officialVR = FindFirstObjectByType<EOSATOfficialVRBridge>();
-        if (disableOldOversizedEarthGlow)
+
+        if (currentView == View.Free)
         {
-            oldGlow = GameObject.Find("NASA_Earth_Glow");
-            if (oldGlow != null)
+            // Drag in the Game view to orbit around the satellite.
+            if (Input.GetMouseButton(0) && !pointerOverUI)
             {
-                oldGlowWasActive = oldGlow.activeSelf;
-                oldGlow.SetActive(false); // Runtime only; doesn't modify the scene asset.
+                freeYaw += Input.GetAxis("Mouse X") * freeOrbitSpeed;
+                freePitch -= Input.GetAxis("Mouse Y") * freeOrbitSpeed;
+                freePitch = Mathf.Clamp(freePitch, -80f, 80f);
+            }
+
+            // Scroll to move closer to or farther from the satellite.
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > 0.01f && !pointerOverUI)
+            {
+                freeDistance = Mathf.Clamp(
+                    freeDistance - scroll * freeZoomSpeed,
+                    minFreeDistance,
+                    maxFreeDistance
+                );
             }
         }
-        clouds = GameObject.Find("Earth_Clouds");
-        if (clouds != null) cloudsInitiallyActive = clouds.activeSelf;
-        Camera c = GetComponent<Camera>();
-        if (c != null) c.nearClipPlane = Mathf.Min(c.nearClipPlane, 0.05f);
-        FindSolarPanelMesh();
-        CacheGhostEarth();
-        UpdateLabel();
+        else
+        {
+            // Preset views zoom in and out while respecting the safety clamps.
+            float scroll = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(scroll) > 0.01f && !pointerOverUI)
+            {
+                SetZoomScale(zoomScale - scroll * zoomStep);
+            }
+        }
     }
 
-    private void Update()
+    // Preserves the existing cycle button, now cycling through all five views.
+    public void NextView()
     {
-        float scroll = Input.mouseScrollDelta.y;
-        if (Mathf.Abs(scroll) > 0.01f)
-            zoom = Mathf.Clamp(zoom - scroll * zoomStep, minZoomScale, maxZoomScale);
+        int next = ((int)currentView + 1) % 5;
+        SetView((View)next);
     }
 
-    public void NextView() => SetView((View)(((int)CurrentView + 1) % 4));
-    public void ShowEarth() => SetView(View.Earth);
-    public void ShowSun() => SetView(View.Sun);
-    public void ShowPayload() => SetView(View.Payload);
-    public void ShowSolarPanels() => SetView(View.SolarPanels);
-    public void ZoomIn() => zoom = Mathf.Clamp(zoom - zoomStep, minZoomScale, maxZoomScale);
-    public void ZoomOut() => zoom = Mathf.Clamp(zoom + zoomStep, minZoomScale, maxZoomScale);
+    // Connect these methods to the Dashboard camera buttons.
+    public void ShowEarthView() => SetView(View.Earth);
+    public void ShowSunView() => SetView(View.Sun);
+    public void ShowPayloadView() => SetView(View.Payload);
+    public void ShowSolarPanelsView() => SetView(View.SolarPanels);
+    public void ShowFreeView() => SetView(View.Free);
 
-    private void SetView(View value)
+    // Reset returns to the Earth view at its default zoom.
+    public void ResetView()
     {
-        if (CurrentView != value) snapNextView = snapImmediatelyWhenChangingView;
-        CurrentView = value;
-        if (value != View.Sun) SetEarthGhost(false);
-        UpdateLabel();
+        zoomScale = 1f;
+        sunZoomScale = 1.25f;
+        SetView(View.Earth);
     }
 
-    private void UpdateLabel()
+    public void ZoomIn()
     {
-        if (viewLabel != null)
-            viewLabel.text = CurrentView + " View (" + ((int)CurrentView + 1) + "/4)";
+        if (currentView == View.Sun) { AdjustSunZoom(-zoomStep); return; }
+
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance - freeZoomSpeed,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale - zoomStep);
+        }
     }
 
-    private void LateUpdate()
+    public void ZoomOut()
     {
-        if (satellite == null || earth == null) return;
-        Vector3 radial = satellite.position - earth.position;
-        radial = radial.sqrMagnitude > 0.0001f ? radial.normalized : Vector3.up;
-        Vector3 sunDirection = GetSunDirection(radial);
+        if (currentView == View.Sun) { AdjustSunZoom(zoomStep); return; }
 
-        // The decorative Sun stays aligned with the simulated Sun direction.
-        if (sun != null && alignSunVisualWithCSV &&
-            ((officialVR != null && officialVR.IsOfficial && officialVR.HasFrame) ||
-             (telemetryReceiver != null && telemetryReceiver.SunDirection.sqrMagnitude > .0001f)))
-            sun.position = satellite.position + sunDirection * Mathf.Clamp(sunVisualDistance, 15f, 50f);
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance + freeZoomSpeed,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale + zoomStep);
+        }
+    }
 
-        Vector3 target;
-        Vector3 forward;
-        Vector3 up = satellite.TransformDirection(spacecraftLocalUp.sqrMagnitude > 0.001f
-            ? spacecraftLocalUp.normalized : Vector3.up);
-        switch (CurrentView)
+    [Header("Controller Zoom")]
+    [Min(0.1f)] public float controllerZoomMultiplier = 5f;
+
+    /// <summary>Continuous zoom from a controller axis: +1 zooms in, -1 zooms out.</summary>
+    public void ApplyControllerZoom(float input, float deltaTime)
+    {
+        if (Mathf.Abs(input) < 0.01f) return;
+        if (currentView == View.Sun)
+        {
+            AdjustSunZoom(-input * zoomStep * controllerZoomMultiplier * deltaTime);
+            return;
+        }
+
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                freeDistance - input * freeZoomSpeed * deltaTime,
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+        else
+        {
+            SetZoomScale(zoomScale - input * zoomStep * controllerZoomMultiplier * deltaTime);
+        }
+    }
+
+    private void SetView(View view)
+    {
+        if (view == View.Free && currentView != View.Free)
+            InitializeFreeViewFromCurrentCamera();
+
+        currentView = view;
+        UpdateViewLabel();
+
+        Debug.Log("Camera view: " + currentView);
+    }
+
+    private void InitializeFreeViewFromCurrentCamera()
+    {
+        if (satellite == null || xrOrigin == null)
+            return;
+
+        Vector3 offset = xrOrigin.position - satellite.position;
+
+        if (offset.sqrMagnitude < 0.0001f)
+            offset = Vector3.forward * 3f;
+
+        freeDistance = Mathf.Clamp(
+            offset.magnitude,
+            minFreeDistance,
+            maxFreeDistance
+        );
+
+        Vector3 direction = offset.normalized;
+        freeYaw = Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg;
+        freePitch = Mathf.Asin(
+            Mathf.Clamp(direction.y, -1f, 1f)
+        ) * Mathf.Rad2Deg;
+    }
+
+    private Vector3 GetFreeDirection()
+    {
+        float yawRadians = freeYaw * Mathf.Deg2Rad;
+        float pitchRadians = freePitch * Mathf.Deg2Rad;
+
+        return new Vector3(
+            Mathf.Cos(pitchRadians) * Mathf.Sin(yawRadians),
+            Mathf.Sin(pitchRadians),
+            Mathf.Cos(pitchRadians) * Mathf.Cos(yawRadians)
+        ).normalized;
+    }
+
+    private void SetZoomScale(float newZoomScale)
+    {
+        if (currentView == View.Sun) return;
+
+        zoomScale = Mathf.Clamp(
+            newZoomScale,
+            minZoomScale,
+            maxZoomScale
+        );
+    }
+
+    private void UpdateViewLabel()
+    {
+        if (viewLabel == null)
+            return;
+
+        string viewName;
+
+        switch (currentView)
         {
             case View.Earth:
-                // View from just below the spacecraft, tracking the center of Earth.
-                if (officialVR != null && officialVR.IsOfficial)
-                {
-                    // The client defines the nadir camera on the +Z body deck.
-                    // With Unity body-axis swap (x,z,y), +Z is local +Y.
-                    Vector3 nadir = satellite.TransformDirection(officialNadirCameraLocalAxis.normalized);
-                    target = satellite.position + nadir * Mathf.Max(.12f, spacecraftViewDistance * zoom);
-                    target = KeepOutsideEarth(target, radial);
-                    forward = nadir;
-                }
-                else
-                {
-                    target = satellite.position - radial * 0.17f;
-                    target = KeepOutsideEarth(target, radial);
-                    forward = (earth.position - target).normalized;
-                }
+                viewName = "Earth";
+                break;
+            case View.Sun:
+                viewName = "Sun";
+                break;
+            case View.Payload:
+                viewName = "Payload";
+                break;
+            case View.SolarPanels:
+                viewName = "Solar Panels";
+                break;
+            default:
+                viewName = "Free";
+                break;
+        }
+
+        viewLabel.text =
+            viewName + " View (" + ((int)currentView + 1) + "/5)";
+    }
+
+    void LateUpdate()
+    {
+        // Sun view is driven by the shared desktop/VR Sun component when available.
+        if (currentView == View.Sun && EOSATNoorSunView.Handles(this)) return;
+
+        if (satellite == null || earth == null || xrOrigin == null)
+            return;
+
+        Vector3 radial = satellite.position - earth.position;
+
+        if (radial.sqrMagnitude < 0.0001f)
+            return;
+
+        radial.Normalize();
+
+        Vector3 orbitalTangent = Vector3.Cross(Vector3.up, radial);
+
+        if (orbitalTangent.sqrMagnitude < 0.0001f)
+            orbitalTangent = Vector3.Cross(Vector3.forward, radial);
+
+        if (orbitalTangent.sqrMagnitude < 0.0001f)
+            orbitalTangent = Vector3.Cross(Vector3.right, radial);
+
+        orbitalTangent.Normalize();
+
+        float viewDistance;
+
+        if (currentView == View.Free)
+        {
+            viewDistance = freeDistance;
+        }
+        else if (currentView == View.Payload ||
+                 currentView == View.SolarPanels)
+        {
+            viewDistance = spacecraftViewDistance * zoomScale;
+        }
+        else
+        {
+            viewDistance = currentView == View.Sun ? SunViewDistance : earthViewDistance * zoomScale;
+        }
+
+        Vector3 targetPosition;
+        Vector3 viewUp;
+
+        switch (currentView)
+        {
+            case View.Earth:
+                targetPosition =
+                    satellite.position
+                    + radial * viewDistance
+                    - orbitalTangent * trailingDistance * zoomScale
+                    + Vector3.up * earthViewHeight * zoomScale;
+
+                viewUp = Vector3.up;
                 break;
 
             case View.Sun:
-                forward = sunDirection;
-                target = satellite.position + forward * Mathf.Max(.12f, spacecraftViewDistance * zoom);
-                target = KeepOutsideSatellite(target);
-                target = KeepOutsideEarth(target, radial);
+            {
+                Vector3 sunDirection =
+                    telemetryReceiver != null
+                        ? telemetryReceiver.SunDirection
+                        : Vector3.zero;
+
+                if (sunDirection.sqrMagnitude < 0.0001f)
+                    sunDirection = radial;
+
+                Vector3 sunViewDirection = GetOutwardViewDirection(
+                    radial,
+                    -sunDirection,
+                    1f,
+                    orbitalTangent
+                );
+
+                targetPosition =
+                    satellite.position + sunViewDirection * viewDistance;
+
+                viewUp = Vector3.up;
                 break;
+            }
 
             case View.Payload:
-                // Exterior body view, with Earth behind the spacecraft (reference style).
-                Vector3 face = satellite.TransformDirection(payloadLocalDirection.sqrMagnitude > .001f
-                    ? payloadLocalDirection.normalized : Vector3.forward);
-                Vector3 offset = (radial * Mathf.Max(.25f, payloadEarthBias) + face * .25f).normalized;
-                target = satellite.position + offset * Mathf.Max(.24f, payloadDistance * .55f * zoom);
-                target = KeepOutsideSatellite(target);
-                target = KeepOutsideEarth(target, radial);
-                forward = (satellite.position - target).normalized;
-                break;
-
-            default:
-                // The solar panel's real mesh surface (not merely satellite.up).
-                if (panelRenderer == null) FindSolarPanelMesh();
-                forward = GetSolarPanelNormal(sunDirection);
-                Vector3 location = panelRenderer != null ? panelRenderer.bounds.center :
-                    solarPanelFace != null ? solarPanelFace.position : satellite.position;
-                float halfThickness = .03f;
-                if (panelRenderer != null)
-                {
-                    Bounds b = panelRenderer.bounds;
-                    halfThickness = Mathf.Abs(forward.x) * b.extents.x +
-                                    Mathf.Abs(forward.y) * b.extents.y +
-                                    Mathf.Abs(forward.z) * b.extents.z;
-                }
-                target = location + forward * (halfThickness + Mathf.Max(.07f, solarPanelCameraClearance * zoom));
-                // Intentionally do NOT push this camera out of the entire satellite bounds.
-                // That would turn a panel-mounted point of view into an unrelated orbital view.
-                target = KeepOutsideEarth(target, radial);
-                break;
-        }
-
-        float blend = snapNextView ? 1f : 1f - Mathf.Exp(-Mathf.Max(.5f, smoothSpeed) * Time.deltaTime);
-        transform.position = Vector3.Lerp(transform.position, target, blend);
-        snapNextView = false;
-        if (CurrentView == View.Earth && !(officialVR != null && officialVR.IsOfficial))
-            forward = (earth.position - transform.position).normalized;
-        if (CurrentView == View.Payload) forward = (satellite.position - transform.position).normalized;
-        if (forward.sqrMagnitude < 1e-6f) return;
-        forward.Normalize();
-        up = Vector3.ProjectOnPlane(up, forward);
-        if (up.sqrMagnitude < .0001f) up = Vector3.ProjectOnPlane(satellite.right, forward);
-        if (up.sqrMagnitude < .0001f) up = Vector3.ProjectOnPlane(Vector3.up, forward);
-        if (up.sqrMagnitude < .0001f) up = Vector3.ProjectOnPlane(Vector3.right, forward);
-        Quaternion aim = Quaternion.LookRotation(forward, up.normalized);
-        transform.rotation = Quaternion.Slerp(transform.rotation, aim, blend);
-
-        bool obstructed = CurrentView == View.Sun && fadeEarthWhenBlockingSun &&
-                          IsEarthBlockingSun(transform.position, sunDirection);
-        SetEarthGhost(obstructed);
-    }
-
-    private Vector3 GetSunDirection(Vector3 fallback)
-    {
-        if (officialVR != null && officialVR.IsOfficial && officialVR.HasFrame &&
-            officialVR.SunDirection.sqrMagnitude > .0001f)
-            return officialVR.SunDirection.normalized;
-        if (telemetryReceiver != null && telemetryReceiver.SunDirection.sqrMagnitude > .0001f)
-            return telemetryReceiver.SunDirection.normalized;
-        if (sun != null && (sun.position - satellite.position).sqrMagnitude > .0001f)
-            return (sun.position - satellite.position).normalized;
-        return fallback;
-    }
-
-    private void FindSolarPanelMesh()
-    {
-        if (solarPanelFace == null)
-        {
-            SolarPanelController panel = FindFirstObjectByType<SolarPanelController>();
-            if (panel != null) solarPanelFace = panel.leftHinge != null ? panel.leftHinge : panel.rightHinge;
-        }
-        if (solarPanelFace == null) return;
-        float bestScore = -1f;
-        foreach (MeshFilter mesh in solarPanelFace.GetComponentsInChildren<MeshFilter>(true))
-        {
-            if (mesh.sharedMesh == null) continue;
-            Vector3 ext = mesh.sharedMesh.bounds.extents;
-            float x = Mathf.Max(.0001f, ext.x), y = Mathf.Max(.0001f, ext.y), z = Mathf.Max(.0001f, ext.z);
-            float min = Mathf.Min(x, Mathf.Min(y, z));
-            float flatness = Mathf.Max(x, Mathf.Max(y, z)) / min;
-            float area = x * y * z / min;
-            float score = flatness * Mathf.Sqrt(area);
-            string name = mesh.name.ToLowerInvariant();
-            if (name.Contains("solar") || name.Contains("panel") || name.Contains("wing")) score *= 3f;
-            Renderer renderer = mesh.GetComponent<Renderer>();
-            if (renderer == null || score <= bestScore) continue;
-            bestScore = score;
-            panelRenderer = renderer;
-            panelThinAxis = x <= y && x <= z ? 0 : y <= z ? 1 : 2;
-        }
-        panelSignSet = false;
-    }
-
-    private Vector3 GetSolarPanelNormal(Vector3 sunDirection)
-    {
-        if (panelRenderer != null && panelThinAxis >= 0)
-        {
-            Vector3 localNormal = panelThinAxis == 0 ? Vector3.right :
-                                  panelThinAxis == 1 ? Vector3.up : Vector3.forward;
-            Vector3 normal = panelRenderer.transform.TransformDirection(localNormal).normalized;
-            // Choose the solar-cell-facing side ONCE to avoid sudden flip during an orbit.
-            if (!panelSignSet)
             {
-                panelSign = Vector3.Dot(normal, sunDirection) >= 0 ? 1 : -1;
-                panelSignSet = true;
+                Vector3 payloadViewDirection = GetOutwardViewDirection(
+                    radial,
+                    satellite.forward,
+                    0.35f,
+                    orbitalTangent
+                );
+
+                targetPosition =
+                    satellite.position + payloadViewDirection * viewDistance;
+
+                viewUp = satellite.up;
+                break;
             }
-            return normal * (flipPanelViewDirection ? -panelSign : panelSign);
+
+            case View.SolarPanels:
+            {
+                Vector3 panelViewDirection = GetOutwardViewDirection(
+                    radial,
+                    satellite.up,
+                    0.8f,
+                    orbitalTangent
+                );
+
+                targetPosition =
+                    satellite.position + panelViewDirection * viewDistance;
+
+                viewUp = satellite.forward;
+                break;
+            }
+
+            default: // Free view
+                targetPosition =
+                    satellite.position + GetFreeDirection() * freeDistance;
+
+                viewUp = Vector3.up;
+                break;
         }
-        Transform origin = solarPanelFace != null ? solarPanelFace : satellite;
-        Vector3 fallback = panelFacingAxis.sqrMagnitude < .0001f ? Vector3.up : panelFacingAxis.normalized;
-        return origin.TransformDirection(flipPanelViewDirection ? -fallback : fallback).normalized;
+
+        targetPosition = KeepOutsideSatellite(targetPosition);
+        targetPosition = KeepOutsideEarth(targetPosition, radial);
+
+        // targetPosition is the desired position of the actual headset camera.
+        // The XR Origin can be offset from that camera by Camera Offset and tracking.
+        Transform viewCamera = xrOrigin.GetComponentInChildren<Camera>()?.transform;
+        Vector3 cameraLocalOffset = viewCamera != null
+            ? xrOrigin.InverseTransformPoint(viewCamera.position)
+            : Vector3.zero;
+
+        Vector3 lookDirection = satellite.position - targetPosition;
+        if (lookDirection.sqrMagnitude < 0.0001f)
+            return;
+
+        viewUp = Vector3.ProjectOnPlane(viewUp, lookDirection);
+        if (viewUp.sqrMagnitude < 0.0001f)
+            viewUp = Vector3.ProjectOnPlane(Vector3.up, lookDirection);
+        if (viewUp.sqrMagnitude < 0.0001f)
+            viewUp = Vector3.ProjectOnPlane(orbitalTangent, lookDirection);
+
+        Quaternion targetRotation = Quaternion.LookRotation(
+            lookDirection,
+            viewUp.normalized
+        );
+
+        float blend = 1f - Mathf.Exp(-smoothSpeed * Time.deltaTime);
+        Quaternion smoothedRotation = Quaternion.Slerp(
+            xrOrigin.rotation,
+            targetRotation,
+            blend
+        );
+
+        // Move the XR Origin so its tracked camera, not the rig root, reaches
+        // the requested view position. This applies to every preset view.
+        Vector3 targetOriginPosition =
+            targetPosition - smoothedRotation * cameraLocalOffset;
+
+        Vector3 smoothedPosition = Vector3.Lerp(
+            xrOrigin.position,
+            targetOriginPosition,
+            blend
+        );
+
+        xrOrigin.SetPositionAndRotation(smoothedPosition, smoothedRotation);
+
+        if (currentView == View.Free)
+        {
+            freeDistance = Mathf.Clamp(
+                Vector3.Distance(targetPosition, satellite.position),
+                minFreeDistance,
+                maxFreeDistance
+            );
+        }
+    }
+
+    private Vector3 GetOutwardViewDirection(
+        Vector3 radial,
+        Vector3 preferredSide,
+        float sideWeight,
+        Vector3 fallbackSide
+    )
+    {
+        Vector3 side = Vector3.ProjectOnPlane(preferredSide, radial);
+
+        if (side.sqrMagnitude < 0.0001f)
+            side = Vector3.ProjectOnPlane(fallbackSide, radial);
+
+        if (side.sqrMagnitude < 0.0001f)
+            side = Vector3.Cross(Vector3.forward, radial);
+
+        side.Normalize();
+
+        return (radial + side * sideWeight).normalized;
+    }
+
+    private Vector3 KeepOutsideSatellite(Vector3 cameraPosition)
+    {
+        Vector3 offset = cameraPosition - satellite.position;
+
+        if (offset.sqrMagnitude < 0.0001f)
+            offset = satellite.forward;
+
+        Vector3 direction = offset.normalized;
+        float minimumDistance =
+            GetSatelliteExtentAlong(direction) + spacecraftClearance;
+
+        if (offset.magnitude < minimumDistance)
+            return satellite.position + direction * minimumDistance;
+
+        return cameraPosition;
+    }
+
+    private float GetSatelliteExtentAlong(Vector3 direction)
+    {
+        float maximumProjection = 0f;
+        Renderer[] renderers =
+            satellite.GetComponentsInChildren<Renderer>();
+
+        foreach (Renderer item in renderers)
+        {
+            if (!item.enabled ||
+                !item.gameObject.activeInHierarchy ||
+                item is LineRenderer ||
+                item.name.Contains("OrbitPath"))
+            {
+                continue;
+            }
+
+            Bounds bounds = item.bounds;
+            Vector3 extents = bounds.extents;
+
+            float projectedExtent =
+                Mathf.Abs(direction.x) * extents.x
+                + Mathf.Abs(direction.y) * extents.y
+                + Mathf.Abs(direction.z) * extents.z;
+
+            float projection =
+                Vector3.Dot(bounds.center - satellite.position, direction)
+                + projectedExtent;
+
+            maximumProjection = Mathf.Max(maximumProjection, projection);
+        }
+
+        return maximumProjection;
+    }
+
+    private Vector3 KeepOutsideEarth(
+        Vector3 cameraPosition,
+        Vector3 fallbackDirection
+    )
+    {
+        Vector3 offset = cameraPosition - earth.position;
+        float minimumRadius = GetEarthRadius() + earthClearance;
+
+        if (offset.magnitude < minimumRadius)
+        {
+            Vector3 direction = offset.sqrMagnitude > 0.0001f
+                ? offset.normalized
+                : fallbackDirection.normalized;
+
+            return earth.position + direction * minimumRadius;
+        }
+
+        return cameraPosition;
     }
 
     private float GetEarthRadius()
     {
-        Renderer r = earth.GetComponent<Renderer>();
-        if (r == null) r = earth.GetComponentInChildren<Renderer>();
-        return r != null ? Mathf.Max(r.bounds.extents.x, r.bounds.extents.y, r.bounds.extents.z) : earthRadiusFallback;
-    }
+        Renderer earthRenderer =
+            earth.GetComponentInChildren<Renderer>();
 
-    private Vector3 KeepOutsideEarth(Vector3 p, Vector3 radial)
-    {
-        Vector3 displacement = p - earth.position;
-        float minimum = GetEarthRadius() + Mathf.Max(.01f, earthClearance);
-        return displacement.magnitude >= minimum ? p :
-            earth.position + (displacement.sqrMagnitude < .0001f ? radial : displacement.normalized) * minimum;
-    }
+        if (earthRenderer == null)
+            return earthRadiusFallback;
 
-    private Vector3 KeepOutsideSatellite(Vector3 position)
-    {
-        Vector3 displacement = position - satellite.position;
-        if (displacement.sqrMagnitude < .0001f) displacement = satellite.forward;
-        Vector3 direction = displacement.normalized;
-        float extent = Mathf.Max(.05f, spacecraftClearance);
-        foreach (Renderer r in satellite.GetComponentsInChildren<Renderer>())
-        {
-            if (!r.enabled || !r.gameObject.activeInHierarchy || r is LineRenderer) continue;
-            Bounds b = r.bounds;
-            float projection = Vector3.Dot(b.center - satellite.position, direction) +
-                Mathf.Abs(direction.x)*b.extents.x + Mathf.Abs(direction.y)*b.extents.y + Mathf.Abs(direction.z)*b.extents.z;
-            extent = Mathf.Max(extent, projection + Mathf.Max(.02f, spacecraftClearance));
-        }
-        return displacement.magnitude < extent ? satellite.position + direction * extent : position;
-    }
+        Vector3 extents = earthRenderer.bounds.extents;
 
-    private bool IsEarthBlockingSun(Vector3 cameraPosition, Vector3 sunlightDirection)
-    {
-        Vector3 v = cameraPosition - earth.position;
-        float radius = GetEarthRadius();
-        float b = Vector3.Dot(v, sunlightDirection.normalized);
-        float discriminant = b * b - (v.sqrMagnitude - radius * radius);
-        if (discriminant < 0f) return false;
-        float near = -b - Mathf.Sqrt(discriminant);
-        float far = -b + Mathf.Sqrt(discriminant);
-        return far > 0f && (near > 0f || v.sqrMagnitude < radius * radius);
-    }
-
-    private void CacheGhostEarth()
-    {
-        if (earth == null) return;
-        earthRenderers = earth.GetComponentsInChildren<Renderer>(true);
-        normalMaterials = new Material[earthRenderers.Length][];
-        transparentMaterials = new Material[earthRenderers.Length][];
-        Shader shader = Shader.Find("Universal Render Pipeline/Unlit");
-        if (shader == null) return;
-        for (int i = 0; i < earthRenderers.Length; i++)
-        {
-            normalMaterials[i] = earthRenderers[i].sharedMaterials;
-            transparentMaterials[i] = new Material[normalMaterials[i].Length];
-            for (int j = 0; j < normalMaterials[i].Length; j++)
-            {
-                Material source = normalMaterials[i][j];
-                if (source == null) continue;
-                Material ghost = new Material(shader) { name = "EOSAT Earth ghost (runtime)" };
-                Texture tex = null;
-                foreach (string prop in new [] { "_DayMap", "DayMap", "_BaseMap", "_MainTex" })
-                    if (source.HasProperty(prop) && (tex = source.GetTexture(prop)) != null) break;
-                if (tex != null) ghost.SetTexture("_BaseMap", tex);
-                ghost.SetFloat("_Surface", 1f);
-                ghost.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-                ghost.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-                ghost.SetInt("_ZWrite", 0);
-                ghost.SetOverrideTag("RenderType", "Transparent");
-                ghost.renderQueue = (int)RenderQueue.Transparent;
-                ghost.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                Color tint = tex != null ? Color.white : new Color(.055f, .125f, .21f, 1f);
-                tint.a = obstructingEarthOpacity;
-                ghost.SetColor("_BaseColor", tint);
-                transparentMaterials[i][j] = ghost;
-            }
-        }
-    }
-
-    private void SetEarthGhost(bool enable)
-    {
-        if (earthTransparent == enable || earthRenderers == null || normalMaterials == null) return;
-        for (int i = 0; i < earthRenderers.Length; i++)
-        {
-            if (earthRenderers[i] == null || transparentMaterials[i] == null) continue;
-            bool ready = true;
-            foreach (Material m in transparentMaterials[i]) if (m == null) ready = false;
-            if (enable && ready) earthRenderers[i].sharedMaterials = transparentMaterials[i];
-            else earthRenderers[i].sharedMaterials = normalMaterials[i];
-        }
-        // Clouds are sibling meshes in this project. Hide only while Earth blocks Sun View.
-        if (clouds != null) clouds.SetActive(enable ? false : cloudsInitiallyActive);
-        earthTransparent = enable;
-    }
-
-    private void OnDisable()
-    {
-        SetEarthGhost(false);
-        if (oldGlow != null) oldGlow.SetActive(oldGlowWasActive);
-    }
-    private void OnDestroy()
-    {
-        SetEarthGhost(false);
-        if (oldGlow != null) oldGlow.SetActive(oldGlowWasActive);
-        if (transparentMaterials != null)
-            foreach (Material[] materials in transparentMaterials)
-                if (materials != null)
-                    foreach (Material m in materials) if (m != null) Destroy(m);
+        return Mathf.Max(extents.x, extents.y, extents.z);
     }
 }

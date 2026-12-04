@@ -14,8 +14,18 @@ public class TelemetryDisplay : MonoBehaviour
     private bool inEclipse = false;
     private bool telemetryConnected = false;
 
-    void Update()
+    private EOSATUnifiedReplay replay;
+
+    void LateUpdate()
     {
+        if (replay == null) replay = FindFirstObjectByType<EOSATUnifiedReplay>();
+        if (replay != null && replay.isActiveAndEnabled && replay.HasFrame)
+        {
+            altitude = replay.AltitudeKm;
+            velocity = replay.VelocityKmS;
+            inEclipse = replay.InEclipse;
+            telemetryConnected = true;
+        }
         if (!telemetryConnected)
         {
             altitude = 501f + Mathf.Sin(Time.time * 0.2f) * 0.5f;
@@ -42,16 +52,15 @@ public class TelemetryDisplay : MonoBehaviour
         }
 
         string sunStatus = inEclipse
-            ? "<color=#FFB86B>ECLIPSE</color>"
-            : "<color=#7BE3BD>SUNLIGHT</color>";
+            ? "<color=#" + EOSATColorVision.RGB(EOSATColorVision.Caution(new Color32(255,184,107,255))) + ">ECLIPSE</color>"
+            : "<color=#" + EOSATColorVision.RGB(EOSATColorVision.Positive(new Color32(123,227,189,255))) + ">SUNLIGHT</color>";
 
-        string dataStatus = telemetryConnected
-            ? "CSV REPLAY"
-            : "DEMO VALUES";
+        bool recorded = replay != null && replay.isActiveAndEnabled && replay.HasFrame;
+        string dataStatus = recorded ? "CLIENT SAMPLE" : telemetryConnected ? "CSV REPLAY" : "DEMO VALUES";
 
         satelliteStatusText.text =
             $"ALT {altitude:F1} km  |  VEL {velocity:F2} km/s\n" +
-            $"SUN  {sunStatus}\n" +
+            $"{(recorded ? "REC SUN" : "SUN")}  {sunStatus}\n" +
             $"PANELS  {solarStatus} <color=#AAB7C4>(DEMO)</color>\n" +
             $"DATA  {dataStatus}";
     }

@@ -73,3 +73,25 @@ crashlytics-build.properties
 # Temporary auto-generated Android Assets
 /[Aa]ssets/[Ss]treamingAssets/aa.meta
 /[Aa]ssets/[Ss]treamingAssets/aa/*
+
+# ==========================================
+# EOSAT-1 Project-Specific Exclusions
+# ==========================================
+
+# Local backup folders
+/_EOSAT_SCENE_BACKUPS/
+/_EOSAT_CAMERA_MOTION_BACKUP/
+/_EOSAT_CLIENT_SPEC_BACKUP/
+/ChatGPT_Backups/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE-generated files
+*.slnx
+
+# Unity crash reports
+mono_crash*.json
+
